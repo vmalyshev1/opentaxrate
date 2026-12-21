@@ -27,11 +27,11 @@ export interface RatePart {
 	/** This part's rate on a class of sale its state rates apart (Arizona's
 	 *  city restaurant rate), on the answer's date; absent where none is
 	 *  published, never the general rate in its place. */
-	classRates?: { restaurant?: number; grocery?: number };
+	classRates?: Partial<Record<string, number>>;
 	/** Where a class's rate here turns on a fact the address doesn't settle
 	 *  (an Illinois Metro East grocery rate, for a retailer liable for the
 	 *  district's tax or not), each case and its rate, in place of classRates. */
-	classCases?: { restaurant?: Array<{ when: string; rate: number }>; grocery?: Array<{ when: string; rate: number }> };
+	classCases?: Partial<Record<string, Array<{ when: string; rate: number }>>>;
 	/** The state's own ids for this jurisdiction, keyed by its data's column
 	 *  names ({"Locality Code": "9454"}); {} where it publishes none. Absent
 	 *  from an API older than ids. */
@@ -69,6 +69,12 @@ export interface AddressRate {
 	regions?: Regions;
 }
 
+/** A fixed amount a separate tax charges, in dollars per unit; never in a rate. */
+export interface FlatAmount {
+	amount: number;
+	per: 'night' | 'day' | 'rental' | 'item';
+}
+
 export type RuleTreatment = 'taxable' | 'special_rate' | 'exempt' | 'zero_rated' | 'conditional' | 'not_a_sale';
 
 /** A dated, cited rule for how one tax treats one code. */
@@ -87,19 +93,77 @@ export interface TaxabilityRule {
 	rate?: number;
 	/** For special_rate, in place of rate: each part at its own rate for
 	 *  this class (its classRates entry). */
-	rateClass?: 'restaurant' | 'grocery';
+	rateClass?: string;
 	/** The share of the charge taxed, where the law taxes only part of it
 	 *  (Texas's 0.8 on data processing); the answer's rates already apply it. */
 	base?: number;
 	/** code: in an answer for a broad code, the narrower code this case is;
 	 *  base: the share of the charge taxed in this case. */
-	conditions: Array<{ when: string; treatment: 'taxable' | 'special_rate' | 'exempt' | 'zero_rated'; rate?: number; rateClass?: 'restaurant' | 'grocery'; base?: number; code?: string }>;
+	conditions: Array<{ when: string; treatment: 'taxable' | 'special_rate' | 'exempt' | 'zero_rated'; rate?: number; rateClass?: string; base?: number; code?: string; amount?: FlatAmount }>;
+	/** On a taxable separate tax charged as a fixed amount: that amount. */
+	amount?: FlatAmount;
 	/** archived: OpenTaxRate's copy that shows the quote, opening at it (sha256 is that copy's hash); url: the page as published. */
 	citations: Array<{ title: string; url: string; quote?: string; archived?: string; sha256?: string; page?: number }>;
 }
 
+/** A question about the sale the API reads an answer to in facts=. */
+export type FactDefinition = { question: string } & (
+	| { type: 'boolean' }
+	| { type: 'enum'; values: string[] }
+	/** An amount the rules compare with their own thresholds; a percent runs 0 to 100. */
+	| { type: 'number'; unit: 'percent' | 'dollars' | 'count' | 'days' | 'fluid_ounces'; min: number; max?: number; integer?: true }
+);
+
+/** Answers to them, by the same "group.field" keys. */
+export type Facts = Record<string, string | boolean | number>;
+
+/** The catalogs /v1/products maps codes to, and how a catalog's code relates to ours. */
+export type Catalog = 'streamlined' | 'stripe' | 'taxjar' | 'avalara';
+export type Fit = 'exact' | 'broader' | 'narrower' | 'none' | 'unverified';
+
+/** One catalog code for a product: absent code on none; safe only when
+ *  reviewed to read as this product alone with the facts given; a null fact
+ *  is fixed by the catalog's code but its value is yours to send. */
+export interface CatalogEntry {
+	code?: string;
+	name?: string;
+	fit: Fit;
+	safe?: true;
+	facts?: Record<string, string | boolean | number | null>;
+	note?: string;
+}
+
+/** GET /v1/products: each code; with from=catalog:code, the ones it maps to with match. */
+export interface Product {
+	code: string;
+	description: string;
+	sstReference: number | null;
+	match?: CatalogEntry & { catalog: Catalog; code: string };
+}
+
+/** GET /v1/products/{code}. */
+export interface ProductDetail extends Omit<Product, 'match'> {
+	subcodes: string[];
+	facts: Record<string, FactDefinition>;
+	mappings: Record<Catalog, CatalogEntry[]>;
+}
+
+/** What a person changed about the sale. A key that's present replaces;
+ *  facts are merged, an undefined one taken back. */
+export interface SaleChange {
+	code?: string;
+	site?: 'seller';
+	facts?: Record<string, string | boolean | number | undefined>;
+}
+
+/** A published case predicate. The caller sends its actual sale value or
+ * omits the field for an explicit absence predicate. */
+export type FactPredicate = string | boolean | { in: string[] } | { not: string[] } |
+	{ lt?: number; lte?: number; gt?: number; gte?: number } | { absent: true };
+
 /** How one kind of sale is taxed at the address on the date. */
 export interface Taxability {
+	matrix?: { reference: number; version: string; mark: 'taxable' | 'exempt' | 'unspecified'; url: string };
 	treatment: 'taxable' | 'partial' | 'not_taxed' | 'conditional' | 'not_researched';
 	/** The combined rate on this sale; null exactly when conditional or not
 	 *  researched. Never fall back to the general rate. */
@@ -108,20 +172,40 @@ export interface Taxability {
 	taxes: Array<{
 		/** "NY", "CA:GST/HST", "ON/CA:HST", "BC:PST", or "*" for a nontaxable line. */
 		tax: string;
+		/** What a person would call it: its parts' names, or a separate tax's
+		 *  stored name, else the area it is mapped to. Display only. */
+		name?: string;
+		/** The one level of the parts it decides, where they share one. */
+		level?: RatePart['kind'];
+		/** general: parts of the address's rate; additional: a separate tax. */
+		kind?: 'general' | 'additional';
 		/** The codes of the answer's parts this rule decides. */
 		parts: string[];
 		treatment: RuleTreatment | 'not_researched';
 		rate: number | null;
 		/** Null only when not researched. */
 		rule: TaxabilityRule | null;
+		/** A separate tax charged as a fixed amount, where it charges it. */
+		amount?: FlatAmount;
+		/** Where rate is on a share of the charge: that share and the rate on
+		 *  it; the tax is price × share × fullRate exactly. */
+		share?: number;
+		fullRate?: number;
 	}>;
+	/** The fixed amounts the settled taxes charge beside rate (Georgia's $5 a
+	 *  room-night), each with its tax: never part of rate. */
+	amounts?: Array<FlatAmount & { tax: string }>;
 	/** Only when conditional: each case with the sale's combined rate, and the
 	 *  narrower code that is that case, where one is. On an independent
 	 *  answer, one tax's case (tax), at its rate plus the settled taxes'. */
-	outcomes?: Array<{ when: string; rate: number; code?: string; tax?: string }>;
+	outcomes?: Array<{ when: string; rate: number; amounts?: Array<FlatAmount & { tax: string }>; code?: string; tax?: string;
+		facts?: Record<string, FactPredicate>; anyOf?: Array<Record<string, FactPredicate>> }>;
 	/** The undecided taxes turn on their facts independently: combine one
 	 *  outcome per tax. */
 	independent?: true;
+	/** Only with include=facts, when conditional: the typed facts that would
+	 *  settle it, keyed as facts= takes them ("buyer.use"). */
+	neededFacts?: Record<string, FactDefinition>;
 	/** Only with describe=: how the text was read. A model picked among
 	 *  offered options; the rules decided. */
 	interpreted?: Interpreted;
@@ -243,6 +327,34 @@ export interface RateQuery {
 	code?: string;
 	/** What was sold in plain words (describe=), alone or beside a code. */
 	describe?: string;
+	/** Where the address is the seller's own, for taxes that turn on it. */
+	site?: 'seller';
+	/** Answers about the sale (facts=), only beside a code. */
+	facts?: Facts;
+}
+
+/** Answers as facts= takes them: {"buyer.use": "business"} → {"buyer":{"use":"business"}}. */
+export function factsParam(facts: Facts): string {
+	const grouped: Record<string, Facts> = {};
+	for (const [key, value] of Object.entries(facts)) {
+		const [group, field] = key.split('.');
+		(grouped[group] ??= {})[field] = value;
+	}
+	return JSON.stringify(grouped);
+}
+
+/** factsParam's text, from a shared link; {} where it isn't one. */
+export function readFacts(text: string | null): Facts {
+	const facts: Facts = {};
+	try {
+		for (const [group, fields] of Object.entries(JSON.parse(text ?? '{}') ?? {}))
+			for (const [field, value] of Object.entries(fields ?? {}))
+				if (typeof value === 'string' || typeof value === 'boolean' || (typeof value === 'number' && Number.isFinite(value)))
+					facts[`${group}.${field}`] = value;
+	} catch {
+		return {};
+	}
+	return facts;
 }
 
 interface Common {
@@ -273,7 +385,9 @@ export function rateUrl(q: RateQuery, trace: boolean): string {
 	if (q.zip) params.set('zip', q.zip);
 	if (q.code) params.set('code', q.code);
 	if (q.describe) params.set('describe', q.describe);
-	params.set('include', trace ? 'trace,regions' : 'regions');
+	if (q.code && q.site) params.set('site', q.site);
+	if (q.code && q.facts && Object.keys(q.facts).length) params.set('facts', factsParam(q.facts));
+	params.set('include', [trace && 'trace', 'regions', q.code && 'facts'].filter(Boolean).join(','));
 	const path = `${apiBase()}/v1/rate?${params}`;
 	return path.startsWith('/') && typeof location !== 'undefined' ? location.origin + path : path;
 }

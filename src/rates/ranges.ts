@@ -22,11 +22,11 @@
 import { and, eq, gte, inArray, lte, sql } from "drizzle-orm";
 import { db } from "../db/client.js";
 import {
-  salesTaxAreas,
+  taxSets,
   salesTaxDataReleases,
-  salesTaxJurisdictionRates,
-  salesTaxShapes,
-  salesTaxStreetRanges,
+  geoAreas,
+  rateArea,
+  addressRanges,
 } from "../db/schema.js";
 import { parseStreet } from "../address.js";
 import { RateError } from "../errors.js";
@@ -36,10 +36,12 @@ import { findStreet, listedInZip } from "./streets/index.js";
 import type { StreetPicker } from "./streets/jev.js";
 import { HISTORY_FROM, RANGE_FIPS, WHOLE_CODE_TYPE } from "../coverage.js";
 import { rangePolygonAreas } from "./range-polygons.js";
+import { rateAreas } from "./area-rates.js";
 import { outlinesAt, padAround, pointsAcross, shapesHolding } from "./shapes.js";
-import { agreedByType, sameBreakdown, sumByType, traceOutline, type Breakdown, type RatePart, type RatesByType, type Trace } from "./types.js";
+import { agreedByType, sameBreakdown, traceOutline, type Breakdown, type RatePart, type RatesByType, type Trace } from "./types.js";
 import { marginOf, type LocatedPoint, type Locate } from "../geocoding/types.js";
 import { PARAMS } from "../params.js";
+import { stateLookup } from "./state-lookups.js";
 
 export interface SstRate {
   rate: number;
@@ -217,7 +219,15 @@ export async function sstRateAt(input: Lookup, date: string): Promise<SstRate> {
         // than decline the address, where the range holds this very house: not
         // a house between listed ones or a street read under another spelling,
         // whose range is a guess.
-        if (byMap && byMap.rate !== byStreet.rate && PARAMS.streetOverMap && !found?.note)
+        // Left to the state's lookup only where it will be asked: the
+        // dispatcher (rates/index.ts) asks at the located point when it is
+        // within lookupMaxMarginMetres, or at a sharper one it asks for
+        // (lookupSharpen). The same memoized locator is asked the same
+        // question here. A lookup that then fails leaves it refused.
+        const lookupSettles =
+          byMap && byMap.rate !== byStreet.rate && PARAMS.lookupSettlesConflict && stateLookup(input.state) !== null &&
+          (await lookupWillBeAsked(point!, input.locate));
+        if (byMap && byMap.rate !== byStreet.rate && PARAMS.streetOverMap && !found?.note && !lookupSettles)
           notes.push(`the street range, over the map point's ${+(byMap.rate * 100).toFixed(4)}%`);
         else if (byMap && byMap.rate !== byStreet.rate)
           throw await refusal(
@@ -295,13 +305,13 @@ export async function sstRateAt(input: Lookup, date: string): Promise<SstRate> {
   // the Streamlined files rank them, where the ZIP's other areas add only
   // special districts: a district is the streets listed for it (Teton
   // County's resort districts, around a 7% default), but a city or county
-  // levies on every street in it, and a default without one (West
+  // charges on every street in it, and a default without one (West
   // Virginia's state-only rows) is a fallback, not the street's rate. A
   // listed street whose house isn't listed doesn't take it either.
   if (inZip.length > 1 && cityNamed) {
     const byDefault = await zipDefaultAreas(input.state, zip5, date);
     const rated = byDefault.length === 1 ? await rateAreas(input.state, fips, inZip, date).catch(() => []) : [];
-    const levies = (a: (typeof rated)[number]) =>
+    const charges = (a: (typeof rated)[number]) =>
       // By the publisher's type: a place filed as a district (WY's 69) is one.
       a.parts.filter((p) => /^0[01]:/.test(p.code)).map((p) => p.code).sort().join();
     const base = rated.find((a) => a.areaId === byDefault[0]);
@@ -309,7 +319,7 @@ export async function sstRateAt(input: Lookup, date: string): Promise<SstRate> {
     // code, so it can't show that only districts set it apart.
     const wholeCode = rated.some((a) => a.parts.some((p) => p.code.startsWith(`${WHOLE_CODE_TYPE}:`)));
     const districtsApart =
-      !!base && !wholeCode && rated.length === inZip.length && rated.every((a) => levies(a) === levies(base));
+      !!base && !wholeCode && rated.length === inZip.length && rated.every((a) => charges(a) === charges(base));
     if (districtsApart && !(await listedInZip({ ...input, zip5, date }))) {
       notes.push(`street not in ZIP ${zip5}'s file; the ZIP's default`);
       const answered = await answer(byDefault, "zip5");
@@ -397,7 +407,7 @@ function unresolved(state: string, date: string, file: string) {
 
 /** The candidate areas whose county and city (or town) hold the point. An
  *  area with no city fits a point outside every candidate city, since the
- *  files leave out cities that levy nothing. */
+ *  files leave out cities that charge nothing. */
 async function mapAreas(
   state: string,
   areaIds: number[],
@@ -407,8 +417,8 @@ async function mapAreas(
 ): Promise<number[] | "near_edge"> {
   const areas = await db
     .select()
-    .from(salesTaxAreas)
-    .where(inArray(salesTaxAreas.id, areaIds));
+    .from(taxSets)
+    .where(inArray(taxSets.id, areaIds));
   const candidatePlaces = [
     ...new Set(areas.map((a) => a.place).filter((p): p is string => !!p)),
   ];
@@ -419,13 +429,14 @@ async function mapAreas(
   let unoutlined = new Set<string>();
   if (candidatePlaces.length) {
     const outlined = await db
-      .selectDistinct({ fips: salesTaxShapes.fips })
-      .from(salesTaxShapes)
+      .selectDistinct({ fips: geoAreas.region })
+      .from(geoAreas)
       .where(
         and(
-          eq(salesTaxShapes.state, state),
-          inArray(salesTaxShapes.kind, ["place", "cousub"]),
-          inArray(salesTaxShapes.fips, candidatePlaces),
+          rateArea,
+          eq(geoAreas.state, state),
+          inArray(geoAreas.kind, ["place", "cousub"]),
+          inArray(geoAreas.region, candidatePlaces),
         ),
       );
     const have = new Set(outlined.map((o) => o.fips));
@@ -464,129 +475,6 @@ async function mapAreas(
       if (signature(candidatesAt(across)) !== hereRate) return "near_edge";
     }
   return here;
-}
-
-// ---------------------------------------------------------------------------
-// Rates
-// ---------------------------------------------------------------------------
-
-const NOT_DISTRICTS = ["00", "01", "45"];
-/** Each area's combined rate on `date`, with its parts. A jurisdiction with
- *  no rate on the date levies none. Some states file a place or district
- *  under a different type in the two files, so a code not found under its
- *  own type is looked up among the district types. */
-export async function rateAreas(
-  state: string,
-  fips: string,
-  areaIds: number[],
-  date: string,
-) {
-  const areas = await db
-    .select()
-    .from(salesTaxAreas)
-    .where(inArray(salesTaxAreas.id, areaIds));
-  const codes = new Set([fips]);
-  for (const a of areas) {
-    if (a.county) codes.add(a.county);
-    if (a.place) codes.add(a.place);
-    for (const d of districtsOf(a.districts)) codes.add(d.code);
-  }
-  const rateRows = await db
-    .select()
-    .from(salesTaxJurisdictionRates)
-    .where(
-      and(
-        eq(salesTaxJurisdictionRates.state, state),
-        inArray(salesTaxJurisdictionRates.code, [...codes]),
-        lte(salesTaxJurisdictionRates.startsOn, date),
-        gte(salesTaxJurisdictionRates.endsOn, date),
-      ),
-    )
-    .orderBy(salesTaxJurisdictionRates.startsOn);
-  // A later start wins where a file overlaps two spans.
-  const rates = new Map(rateRows.map((r) => [`${r.type}:${r.code}`, r]));
-  const find = (type: string, code: string) => {
-    const own = rates.get(`${type}:${code}`);
-    if (own) return own;
-    return [...rateRows]
-      .reverse()
-      .find((r) => r.code === code && !NOT_DISTRICTS.includes(r.type));
-  };
-
-  const stateRate = rates.get(`45:${fips}`);
-  if (!stateRate)
-    throw new RateError(
-      `The ${state} rate file has no state rate on ${date}.`,
-      502,
-    );
-  return areas.map((a) => {
-    const parts: RatePart[] = [
-      { kind: "state", code: `45:${fips}`, rate: Number(stateRate.rate), byType: byTypeOf(stateRate) },
-    ];
-    const districts = districtsOf(a.districts);
-    // Taxes only vendors located in the area collect (vendorOnlyTaxes):
-    // left out of the rate on a sale delivered here, and named in the note.
-    const vendorOnly: Array<{ code: string; rate: number }> = [];
-    const add = (kind: RatePart["kind"], type: string, code: string) => {
-      // Only a city or district may be filed under another type, and never
-      // as one of the area's own districts, which count on their own.
-      const row =
-        kind === "county"
-          ? rates.get(`${type}:${code}`)
-          : (rates.get(`${type}:${code}`) ??
-            (kind === "city" && districts.some((d) => d.code === code) ? undefined : find(type, code)));
-      if (row && PARAMS.vendorOnlyTaxes.includes(`${state}:${row.type}`)) {
-        vendorOnly.push({ code: `${row.type}:${code}`, rate: Number(row.rate) });
-        return;
-      }
-      if (row && !parts.some((p) => p.code === `${row.type}:${code}`))
-        parts.push({ kind, code: `${row.type}:${code}`, rate: Number(row.rate), byType: byTypeOf(row) });
-      // A Missouri code is the address's whole local rate; none on the date
-      // is missing data, not no tax.
-      else if (!row && type === WHOLE_CODE_TYPE)
-        throw new RateError(
-          `The loaded ${state} rates don't cover jurisdiction ${code} on ${date}.`,
-          422,
-        );
-    };
-    if (a.county) add("county", "00", a.county);
-    if (a.place) add("city", "01", a.place);
-    for (const d of districts) add("district", d.type, d.code);
-    return {
-      areaId: a.id,
-      vendorOnly,
-      rate: round(parts.reduce((sum, p) => sum + p.rate, 0)),
-      byType: sumByType(parts.map((p) => p.byType!)),
-      parts,
-      locationIds: a.ids,
-      locationCode: [
-        fips,
-        a.county ?? "000",
-        a.place ?? "00000",
-        ...districtsOf(a.districts).map((d) => d.code),
-      ].join("-"),
-    };
-  });
-}
-
-function byTypeOf(row: typeof salesTaxJurisdictionRates.$inferSelect): RatesByType {
-  const optional = (r: string | null) => (r === null ? null : Number(r));
-  return {
-    general: Number(row.rate),
-    generalInterstate: optional(row.rateInterstate),
-    foodDrug: optional(row.foodDrugRate),
-    foodDrugInterstate: optional(row.foodDrugRateInterstate),
-  };
-}
-
-function districtsOf(districts: string) {
-  return districts
-    .split(" ")
-    .filter(Boolean)
-    .map((d) => {
-      const [type, code] = d.split(":");
-      return { type, code };
-    });
 }
 
 // ---------------------------------------------------------------------------
@@ -631,15 +519,15 @@ async function refusal(
 async function citiesOf(state: string, areaIds: number[]) {
   const rows = await db
     .selectDistinct({
-      areaId: salesTaxStreetRanges.areaId,
-      city: salesTaxStreetRanges.city,
+      areaId: addressRanges.areaId,
+      city: addressRanges.city,
     })
-    .from(salesTaxStreetRanges)
+    .from(addressRanges)
     .where(
       and(
-        eq(salesTaxStreetRanges.state, state),
-        inArray(salesTaxStreetRanges.areaId, areaIds),
-        sql`${salesTaxStreetRanges.city} <> ''`,
+        eq(addressRanges.state, state),
+        inArray(addressRanges.areaId, areaIds),
+        sql`${addressRanges.city} <> ''`,
       ),
     )
     .limit(50);
@@ -672,7 +560,7 @@ async function rangeAt(
 ): Promise<{ trace: NonNullable<Trace["range"]>; zip4: string | null } | undefined> {
   const street = parseStreet(line);
   if (!street || street.house === null || !areaIds.length) return undefined;
-  const r = salesTaxStreetRanges;
+  const r = addressRanges;
   const [row] = await db
     .select()
     .from(r)
@@ -719,4 +607,12 @@ function traced(found: SstRate, trace?: Trace): SstRate {
 const titleCase = (s: string) =>
   s.toLowerCase().replace(/\b\w/g, (c) => c.toUpperCase());
 
-const round = (n: number) => Math.round(n * 1e6) / 1e6;
+/** Whether the dispatcher's state lookup will be asked for this address:
+ *  at its located point, or at the sharper one it asks for when that point
+ *  is too vague (rates/index.ts, official). */
+async function lookupWillBeAsked(point: LocatedPoint, locate: Locate): Promise<boolean> {
+  if (marginOf(point) <= PARAMS.lookupMaxMarginMetres) return true;
+  if (!PARAMS.lookupSharpen) return false;
+  const sharper = await locate({ marginUnder: marginOf(point) });
+  return Boolean(sharper && marginOf(sharper) < marginOf(point) && marginOf(sharper) <= PARAMS.lookupMaxMarginMetres);
+}

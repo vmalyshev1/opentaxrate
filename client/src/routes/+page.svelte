@@ -8,8 +8,9 @@
 	import { page } from '$app/state';
 	import { goto, pushState } from '$app/navigation';
 	import { onMount, untrack } from 'svelte';
+	import { releaseDate } from '$lib/release-date';
 	import { ACCOUNTS, seemsSignedIn } from '$lib/accounts';
-	import { lookUp, type LookupResult } from '$lib/api';
+	import { factsParam, lookUp, readFacts, type Facts, type LookupResult, type SaleChange } from '$lib/api';
 	import { EXAMPLES, GITHUB, SAME_ZIP } from '$lib/examples';
 	import AccuracySummary from '$lib/landing/AccuracySummary.svelte';
 	import Compare from '$lib/result/Compare.svelte';
@@ -35,9 +36,13 @@
 		if (seemsSignedIn() && !page.url.search) goto('/dashboard', { replaceState: true });
 	});
 
+	let { data } = $props();
 	let text = $state('');
 	/** What was sold (&code=); empty for the general rate alone. */
 	let code = $state('');
+	/** What else was said about the sale (&site=, &facts=), beside its code. */
+	let site = $state<'seller' | undefined>();
+	let facts = $state.raw<Facts>({});
 	let loading = $state(false);
 	let result = $state<LookupResult | null>(null);
 	let shown = $state<Suggestion | null>(null);
@@ -49,13 +54,13 @@
 	let controller: AbortController | undefined;
 	let mapModule = $state.raw<Promise<typeof import('$lib/result/TaxMap.svelte')>>();
 
-	/** What a URL asks for: its addresses and code; null with no ?q=. A
+	/** What a URL asks for: its addresses and sale; null with no ?q=. A
 	 *  change in any of them, back/forward included, is a new lookup. */
 	function lookupKey(url: URL): string | null {
 		const q = url.searchParams.get('q');
 		if (!q) return null;
 		const linked = url.searchParams.get('code') ?? '';
-		return [isCode(linked) ? linked : '', q, ...url.searchParams.getAll('vs').slice(0, 2)].join('\n');
+		return [isCode(linked) ? linked : '', url.searchParams.get('site') ?? '', url.searchParams.get('facts') ?? '', q, ...url.searchParams.getAll('vs').slice(0, 2)].join('\n');
 	}
 
 	const fixture = () => (import.meta.env.DEV ? page.url.searchParams.get('fixture') : null);
@@ -78,7 +83,7 @@
 				return;
 			}
 			const r = await lookUp(
-				{ state: target.state, street: target.street, city: target.city, zip: target.zip, code: code || undefined },
+				{ state: target.state, street: target.street, city: target.city, zip: target.zip, code: code || undefined, site, facts },
 				c.signal,
 				fixture()
 			);
@@ -137,6 +142,7 @@
 	}
 
 	function openPair(list: Suggestion[]) {
+		forget();
 		const labels = list.map((s) => s.label);
 		const url = new URL(page.url);
 		url.searchParams.set('q', labels[0]);
@@ -153,6 +159,7 @@
 
 	function go(s: Suggestion) {
 		text = s.label;
+		forget();
 		const url = new URL(page.url);
 		url.searchParams.set('q', s.label);
 		url.searchParams.delete('vs');
@@ -175,6 +182,7 @@
 	}
 
 	function submit(q: string) {
+		forget();
 		const url = new URL(page.url);
 		url.searchParams.set('q', q);
 		url.searchParams.delete('vs');
@@ -188,10 +196,38 @@
 	function setCode(url: URL) {
 		if (code) url.searchParams.set('code', code);
 		else url.searchParams.delete('code');
+		if (code && site) url.searchParams.set('site', site);
+		else url.searchParams.delete('site');
+		if (code && Object.keys(facts).length) url.searchParams.set('facts', factsParam(facts));
+		else url.searchParams.delete('facts');
+	}
+
+	/** Answers about one sale don't carry to another address or item. */
+	function forget() {
+		site = undefined;
+		facts = {};
+	}
+
+	/** One more answer about the sale shown. A different kind of item drops
+	 *  the facts given for the last one; the seller's address still holds. */
+	function ask(change: SaleChange) {
+		if (change.code) {
+			code = change.code;
+			facts = {};
+		}
+		if ('site' in change) site = change.site;
+		if (change.facts)
+			facts = Object.fromEntries(Object.entries({ ...facts, ...change.facts }).filter((f): f is [string, string | boolean | number] => f[1] !== undefined));
+		relook();
 	}
 
 	/** A new code re-asks about the addresses shown, one or side by side. */
 	function pickCode() {
+		forget();
+		relook();
+	}
+
+	function relook() {
 		const url = new URL(page.url);
 		setCode(url);
 		activeQ = lookupKey(url);
@@ -220,7 +256,15 @@
 		void page.state;
 		const url = new URL(location.href);
 		const linked = url.searchParams.get('code') ?? '';
-		code = isCode(linked) ? linked : '';
+		if (linked && !isCode(linked)) {
+			reset();
+			code = '';
+			hint = 'This link has an unknown sale category. Choose what was sold before looking up the address.';
+			return;
+		}
+		code = linked;
+		site = linked && url.searchParams.get('site') === 'seller' ? 'seller' : undefined;
+		facts = linked ? readFacts(url.searchParams.get('facts')) : {};
 		const key = lookupKey(url);
 		if (key === activeQ) return;
 		const q = url.searchParams.get('q');
@@ -244,6 +288,8 @@
 		const url = new URL(page.url);
 		url.searchParams.delete('q');
 		url.searchParams.delete('vs');
+		url.searchParams.delete('site');
+		url.searchParams.delete('facts');
 		pushState(url, {});
 		reset();
 	}
@@ -267,12 +313,12 @@
 		<main class="flex flex-1 flex-col">
 			<section class="flex flex-col items-center px-5 pt-[4vh] pb-20 sm:pb-24">
 				<img
-					src="/hero-pin.webp"
+					src="/hero.webp"
 					alt=""
-					width="880"
-					height="714"
+					width="1000"
+					height="523"
 					fetchpriority="high"
-					class="h-auto w-[min(72vw,330px)] select-none"
+					class="line-art h-auto w-[min(84vw,440px)] select-none"
 				/>
 				<h1 class="mt-4 text-center text-[36px] leading-[1.1] font-semibold tracking-[-0.025em] text-balance sm:text-[48px]">
 					Sales tax by street address.
@@ -287,7 +333,7 @@
 
 				<div class="relative z-10 mt-10 w-full max-w-[640px]">
 					<AddressSearch bind:value={text} onpick={go} onsubmit={submit} autofocus />
-					<div class="mt-3 flex justify-center"><CodePicker bind:value={code} /></div>
+					<div class="mt-3 flex justify-center"><CodePicker ruleCodes={data.ruleCodes} bind:value={code} /></div>
 					<div class="mt-3 h-[6px] px-6">
 						{#if loading}<ProgressStrip />{/if}
 					</div>
@@ -335,6 +381,12 @@
 				<div class="mx-auto mt-20 max-w-[1120px] sm:mt-24">
 					<AccuracySummary />
 				</div>
+				<section class="mx-auto mt-16 max-w-[1120px] border-t border-[var(--border)] pt-8" aria-labelledby="changelog">
+					<h2 id="changelog" class="text-xl font-semibold">Changelog</h2>
+					<time class="mt-2 block text-sm text-[var(--text-muted)]" datetime={data.latestRelease.published}>{releaseDate(data.latestRelease.published)}</time>
+					<p class="mt-2 max-w-3xl leading-relaxed">{data.latestRelease.summary}</p>
+					<a class="link mt-3 inline-block" href={`/docs/releases#${data.latestRelease.tag}`}>See all release notes →</a>
+				</section>
 			</section>
 		</main>
 
@@ -346,7 +398,7 @@
 			{#snippet center()}
 				<div class="flex items-center gap-3">
 					<div class="min-w-0 flex-1"><AddressSearch bind:value={text} onpick={go} onsubmit={submit} size="sm" /></div>
-					<div class="hidden sm:block"><CodePicker bind:value={code} onchange={pickCode} size="sm" /></div>
+					<div class="hidden sm:block"><CodePicker ruleCodes={data.ruleCodes} bind:value={code} onchange={pickCode} size="sm" /></div>
 				</div>
 			{/snippet}
 			{#snippet below()}
@@ -354,6 +406,9 @@
 			{/snippet}
 		</SiteNav>
 
+		<div class="mt-3 flex justify-center sm:hidden">
+			<CodePicker ruleCodes={data.ruleCodes} bind:value={code} onchange={pickCode} />
+		</div>
 		{#if hint}<p class="px-6 pt-3 text-center text-sm text-[var(--warn)]" role="alert">{hint}</p>{/if}
 
 		{#if pair}
@@ -369,7 +424,7 @@
 			<div class="min-w-0">
 				{#if shown}<p class="mb-5 text-sm break-words text-[var(--text-muted)]">{shown.label}</p>{/if}
 				{#if result?.kind === 'rate'}
-					<RateList rate={result.rate} trace={result.trace} url={result.url} raw={result.raw} onpick={(c) => { code = c; pickCode(); }} />
+					<RateList rate={result.rate} trace={result.trace} url={result.url} raw={result.raw} site={result.query.site} facts={result.query.facts} onask={ask} />
 				{:else if result?.kind === 'refusal'}
 					<Refusal message={result.message} code={result.code} trace={result.trace} url={result.url} raw={result.raw} />
 				{:else if result?.kind === 'limited'}

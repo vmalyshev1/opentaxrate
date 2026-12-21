@@ -8,7 +8,7 @@
  */
 import { and, eq, gte, isNull, lte } from "drizzle-orm";
 import { db } from "../../db/client.js";
-import { salesTaxStreetRanges } from "../../db/schema.js";
+import { addressRanges } from "../../db/schema.js";
 import { streetVariantsOf, type StreetParts } from "../../address.js";
 import { citiesInZip } from "../places.js";
 import { bestRows, suffixesOf } from "./exact.js";
@@ -31,15 +31,15 @@ export async function betweenAreas(
   for (const variant of streetVariantsOf(street)) {
     const rows = await db
       .select()
-      .from(salesTaxStreetRanges)
+      .from(addressRanges)
       .where(
         and(
-          eq(salesTaxStreetRanges.state, state),
-          eq(salesTaxStreetRanges.streetKey, variant.streetKey),
-          eq(salesTaxStreetRanges.zip5, zip5),
-          isNull(salesTaxStreetRanges.houseText),
-          lte(salesTaxStreetRanges.startsOn, date),
-          gte(salesTaxStreetRanges.endsOn, date),
+          eq(addressRanges.state, state),
+          eq(addressRanges.streetKey, variant.streetKey),
+          eq(addressRanges.zip5, zip5),
+          isNull(addressRanges.houseText),
+          lte(addressRanges.startsOn, date),
+          gte(addressRanges.endsOn, date),
         ),
       );
     if (!rows.length) continue;

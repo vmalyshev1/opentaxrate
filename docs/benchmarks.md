@@ -1,192 +1,122 @@
 # Benchmarks
 
-[← README](../README.md)
+[← README](../README.md) · [Benchmark skill](../.agent-skills/benchmark/SKILL.md) · [Benchmark refresh](maintenance/bench-refresh.md)
 
-We compare OpenTaxRate's combined rates with official state answers. Results
-separate correct rates, wrong rates, and declined lookups.
-
-## Published results
-
-| Test | Tested | Correct | Wrong | Declined |
-|---|---|---:|---:|---:|
-| Development addresses | 2026-10-23 | 5,301 / 5,317 | 4 | 12 |
-| Held-out comparison (`evalA`) | 2026-10-22 | 275 / 277 | 0 | 2 |
-
-Development addresses guide improvements. The held-out comparison is a
-separate sample, run with geocoding providers and no live state lookup.
-See the [provider comparison](https://opentaxrate.com/benchmarks) for its
-configuration and results with self-hosted geocoders only.
+OpenTaxRate scores its rates and product taxability against official state answers, reporting **right**, **wrong**, and **declined** separately. A wrong rate is worse than a refusal.
 
 ## The sets
 
+Public development sets live in [opentaxrate-bench](https://github.com/equated-org/opentaxrate-bench) (version pinned in `bench/benchmark.json`). Held-out eval splits, geocoder replays, and city/product research stay private in restic (`pnpm bench restore`). See [opentaxrate.com/benchmarks](https://opentaxrate.com/benchmarks) for published results and provider comparisons.
+
 | Set | Size | What it measures |
-|---|---|---|
-| Development addresses | about 5,300 labelled | geocoding, address ranges, maps and refusals |
-| Held-out addresses | about 2,000 across private eval splits | the pipeline on addresses reserved from tuning |
-| History | about 1,070 labelled | addresses on past dates (2024–2025) |
-| Typos | 373 | addresses typed with mistakes |
-| Boundary points | 2,836 point-dates in TX, CO, AK, AZ, VA, SC | rates and jurisdiction breakdowns near lines, without geocoding |
-| Taxability | about 600 sales in every state, DC and every province | whether a kind of sale (the `code` parameter) is taxed, against the agencies' own worked examples |
+| --- | --- | --- |
+| Dev addresses | ~5,300 | Full pipeline: geocoding, street ranges, map, refusals |
+| Held-out addresses (`eval*`) | ~2,000 | Same on unseen addresses — never tune on these |
+| History | ~1,070 | Dev addresses on past dates (2024–2025) |
+| Typos | 373 | Addresses with spelling mistakes |
+| Boundary points | ~2,800 | Outlines, rate tables, and edge rules near lines (no geocoding) |
+| Taxability | 1,100+ | Product rules (`code=`, `facts=`, `describe=`) against agency examples |
+| Cities & products | Address × product | Real street addresses scored against independent published statements |
 
-Addresses are sampled from the USDOT National Address Database,
-OpenStreetMap, Mississippi's parcels and OpenAddresses across all states.
-The public development datasets are in
-[opentaxrate-bench](https://github.com/equated-org/opentaxrate-bench);
-[bench/benchmark.json](../bench/benchmark.json) pins their version and splits.[^public]
-
-## A quick check, with nothing to install
+## Quick spot-check (no setup)
 
 ```bash
-node scripts/spot-check.mjs              # 30 random public dev addresses, hosted API, no key
+node scripts/spot-check.mjs                                  # 30 random public dev addresses against hosted API
 node scripts/spot-check.mjs --n 100 --seed 7 --api http://localhost:8080
 ```
 
-[spot-check.mjs](../scripts/spot-check.mjs) downloads the pinned public dataset,
-asks an API about a seeded random sample on each case's own date, and scores the
-answers with the same tolerance as below. Without `OPENTAXRATE_API_KEY` it paces
-itself to the public limit (10 a minute) and uses only the hosted geocoders, so
-it declines more than the published runs. Dev addresses were tuned on; treat the
-result as a sanity check, not a held-out score.
+Without `OPENTAXRATE_API_KEY`, it paces to 10 req/min and uses public geocoders only. Dev addresses were tuned on; treat as a sanity check, not a held-out score.
 
-## How to benchmark
+## Running address benchmarks
 
-Requires Node 22+, pnpm, and the [local database setup](../README.md#development).
-Use a disposable local database: pulling a release replaces its tax data.
+Requires Node 22+, pnpm, and a local database ([development.md](development.md)). Run one trial at a time (shared replay files).
 
 ```bash
-pnpm bench fetch                          # pinned public development sets
-pnpm rates pull TAG --local                # choose a published data release
-KEYS_ENV=keys.env pnpm bench all base       # development, history, boundary
-```
-
-Make the change, then run and compare:
-
-```bash
-KEYS_ENV=keys.env pnpm bench all mine
+pnpm bench fetch                            # download pinned public dev sets
+pnpm rates pull TAG --local                 # load a published data release locally
+KEYS_ENV=keys.env pnpm bench all base       # baseline: dev, history, boundary
+# make change, then run and compare:
+KEYS_ENV=keys.env pnpm bench all mine '{"breakdownMarginMetres":30}'
 pnpm bench compare mine-dev base-dev dev
 pnpm bench compare mine-history base-history history
 pnpm bench compare mine base boundary
 ```
 
-Keep a change only if wrong answers do not rise in any set. Inspect individual
-misses with `LIST=1 pnpm bench compare mine-dev base-dev dev`; missing
-answers mean an incomplete run. Run one trial at a time.
+Keep a change only if **wrong** does not rise on any set. Add `LIST=1` to `compare` to inspect misses.
 
 | Command | Use |
-|---|---|
-| `pnpm bench dev NAME [SETTINGS]` | development addresses |
-| `pnpm bench history NAME [SETTINGS]` | past dates |
-| `pnpm bench boundary NAME [SETTINGS]` | boundary points; `MARGIN=15` metres by default |
-| `pnpm bench split batch-dev-typos NAME` | typo set, separate from `all` |
-| `pnpm bench eval NAME` | private held-out sets; once after tuning, when available |
-| `pnpm bench taxability [--list]` | the taxability rules against the taxability cases; no database or geocoder |
-| `pnpm bench taxability --describe [--cases DIR] [--out FILE]` | the same cases with each one's `facts` sent as `describe=`, with and without its code |
-| `pnpm bench cost` | recorded geocoder spend |
-
-`SETTINGS` is a JSON override, e.g. `'{"breakdownMarginMetres":30}'`.
-The first run can call external geocoders; later runs reuse recorded answers.
-Check provider settings and costs before starting.[^replay]
+| --- | --- |
+| `pnpm bench dev NAME [SETTINGS]` | Development addresses |
+| `pnpm bench history NAME [SETTINGS]` | Past dates |
+| `pnpm bench boundary NAME [SETTINGS]` | Boundary points (`MARGIN=15` m default) |
+| `pnpm bench split SPLIT NAME` | Single split (e.g. `batch-dev-typos`, `fresh-<run>`) |
+| `pnpm bench eval NAME` | Private held-out sets (run once at the end) |
+| `pnpm bench cost` | Recorded geocoder spend |
 
 ## Scoring and limits
 
-A correct combined rate does not establish a correct jurisdiction breakdown.
-Boundary scoring reports breakdown differences separately. Boundary points
-stress difficult cases; their refusal rate is not a forecast of normal traffic.
+A correct combined rate does not guarantee a correct jurisdiction breakdown; boundary scoring reports breakdown mismatches separately. Boundary points stress edges, so their refusal rate is far above normal traffic.
 
 <details>
-<summary>Scoring rules, dependencies and reproduction</summary>
+<summary>Scoring rules, disputes, and reproduction</summary>
 
-- **Tolerance:** the absolute rate difference must be less than `0.00005`
-  (0.005 percentage points).
-- **Official-source conflicts:** an exact SST street-range match can count as
-  correct even when the state's map label differs. The scorer reports these
-  separately as “right by the address database.”
-- **Disputes:** cases in [disputes.json](../scripts/tuning/disputes.json) are
-  counted separately and excluded from the scored denominator. Unlabelled
-  cases are not scored; missing run answers are reported separately.
-- **Uncertainty:** scorers report the one-sided 95% Clopper–Pearson upper
-  bound on wrong rates among answered cases. Zero observed wrong answers
-  does not establish a zero error rate.
-- **Shared sources:** ingestion and labels can use the same official data.
-  Alaska, Colorado and Missouri have Avalara-operated official lookups;
-  the provider comparison discloses this dependency. This is agreement with
-  official answers, not an independent tax audit.
-- **Reproduction:** record the code commit, data release, benchmark version,
-  run name, provider configuration, settings, boundary margin and replay
-  files used. Public data alone cannot reproduce the private held-out test
-  or guarantee identical live geocoder results.
-
-The address scorer is [score.ts](../scripts/tuning/score.ts); boundary scoring
-is [boundary/score.ts](../scripts/tuning/boundary/score.ts). See
-[source coverage](maintenance/sources.md) for dated-data limits and
-[benchmark refresh](maintenance/bench-refresh.md) for sampling and labelling.
+- **Tolerance:** `|diff| < 0.00005` (0.005 percentage points).
+- **SST address database:** an exact Streamlined street-range match counts as right even if the state's map differs (reported separately as "right by the address database").
+- **Disputes:** official-source conflicts listed in `scripts/tuning/disputes.json` (with both official sources cited) are excluded from the scored denominator.
+- **Uncertainty:** scorers report the one-sided 95% Clopper–Pearson upper bound on wrong rate among answered cases.
+- **Shared sources:** AK, CO, and MO official lookups are Avalara-operated; ingestion and labels can share official sources.
+- **Replays:** `KEYS_ENV` supplies optional geocoder keys; replays live in `artifacts/tuning` (`TUNE_DIR`). Changes inside geocoder adapters require a fresh `TUNE_DIR`. See `scripts/tuning/README.md`.
 
 </details>
 
-[^public]: Held-out sets, recorded geocodes, state-lookup replays and other providers' raw answers remain private. Rows without a redistribution licence publish source references rather than address text; `fetch` skips these, so a public run can have fewer addresses than the full development run.
-
-[^replay]: `KEYS_ENV` names an optional local credentials file; never commit it. The trial runner uses enabled providers with `STATE_LOOKUPS=MO` and Nominatim disabled. Replays live in `artifacts/tuning` (`TUNE_DIR` overrides it); a maintainer with backup credentials can use `pnpm bench restore`. Changes inside geocoder adapters need fresh calls because replays store already-matched answers; use a new `TUNE_DIR`. See [tuning notes](../scripts/tuning/README.md).
-
 ## Taxability
 
-`artifacts/taxability/evals/` holds one sale per case, taken from a tax
-agency's own worked example or statement, with the sentence that settles it
-quoted word for word: the code it falls under (`src/taxability/codes.ts`),
-the date, and what each tax does with it. `dev/` is the development set, one
-file per state, DC, province and territory; the top-level `us.json` and
-`canada.json` were the first cases written. Like the other sets it lives
-outside the repository and is backed up by `pnpm rates backup` (the rule
-research it was written against is beside it, in `artifacts/taxability/rules/`).
-The cases are written apart from the rules in `src/taxability/rules/` and
-never read them, so a rule and its test can't share a misreading.
+Score product rules against agency worked examples (`artifacts/taxability/research/evals/`):
 
-`pnpm bench taxability` scores every case: *right* when every tax comes out
-as the source says; *wrong* when a tax is charged that the source says isn't,
-or the reverse; *kind* when the amount agrees but zero-rated and exempt are
-swapped; *declined* when the rule is conditional and the code doesn't carry
-the deciding fact; *not researched* when no rule covers the place, code and
-date. Keep a rule change only if *wrong* doesn't rise. Add a case by copying
-an agency example into the place's file; a new case that scores *wrong* is
-settled by reading the page, not by editing the case.
+```bash
+pnpm bench taxability --files --cases artifacts/taxability/research/examples-2026-12  # cited local examples
+pnpm bench taxability --files                                                          # file-only rules check
+pnpm bench taxability --gate                                                           # database rules + fingerprint gate
+pnpm bench taxability --describe [--cases DIR] [--out FILE]                            # test describe= picker (cached)
+```
 
-A rule that taxes each part at its own class rate (`rateClass`) scores as
-*declined*: the cases name a state, not a location, and the rate it charges
-is the location's loaded one, which may be zero.
+Outcomes: **right** (all taxes match source), **wrong** (taxed vs. exempt mismatch), **kind** (amount agrees, zero-rated vs. exempt swapped), **declined** (conditional rule needs missing facts or location class rate), **not researched** (no rule). Keep a rule change only if **wrong** does not rise and no case becomes newly wrong.
 
-`pnpm bench taxability --describe` sends each case's `facts` sentence as
-`describe=` (`src/taxability/describe-bench.ts`) and scores the answer the
-same way, twice: *code*, with the case's code, and *text*, with none, so the
-picker chooses the code as well. A text answer with no one code (candidates)
-counts as declined. The text run also counts the code step: the case's code,
-broader, narrower, listed among the candidates, none, or another code. Jev's
-answers are kept in `artifacts/taxability/describe-picks.json` by
-(model, instructions, options, text), so a rerun asks nothing new and gives
-the same numbers; without `TYPESAFE_API_KEY` the file is replayed alone.
-Each mode is reported over all cases and over the API-valid slice
-(descriptions of at most 200 characters, as `describe=` takes them), with
-the right answers whose rate the scorer can't tell from another positive
-rate (`rate-unchecked`: add `expected.rate` where the case's source states
-it), and the `needs` the declines name. `--half A` or `--half B` scores a
-deterministic half (by a hash of place and id): choose settings on A,
-confirm on B, then report all of dev.
-`OPENTAXRATE_DESCRIBE_PICKS` points the run at another copy of the picks
-file (a worktree tuning on its own copy; merge it back after), and the last
-line counts the calls the cache didn't answer.
-Tune `describeCodeAccept` and `describeConditionAccept` (`src/params.ts`,
-`SETTINGS` as above via `OTR_PARAMS`) on the dev cases, keeping both runs at
-zero *wrong*; score `--cases artifacts/taxability/evals-holdout` once, with
-the prompts and thresholds frozen. The `facts` sentences restate an agency's
-example and often name the deciding fact, so they flatter the text step
-compared with a merchant's receipt line.
+Other taxability verification commands:
 
-**Held-out contamination, 2026-11-02.** The describe run on
-`evals-holdout` was scored once with everything frozen (code mode 275 right,
-3 wrong; text mode 245 right, 2 wrong), and three changes were then made
-because of those wrong cases: the count guard (`describeReadsCounts`, after
-ho-qc-05: six bakery items read as fewer than six), the CT
-`construction.real_property.improvement` new-construction and remodel wording
-(after ho-ct-03, Ruling 96-2) and the MA `food.prepared.cold` salad wording
-(after ho-ma-01, Letter Ruling 12-2). Each rule's `notes` says so. Held-out
-describe scores from then on are no longer a clean check of those three
-changes; a fresh held-out sample is needed for one.
+- `pnpm exec tsx scripts/taxability/check-tax-decisions.mts` — validates every `resolve` branch and compiled segment.
+- `pnpm taxability:geo` — checks custom district outlines, links, and positive/negative edge cases (`artifacts/taxability/research/geography/`).
+- `pnpm bench regions` — scores regional US/Canada examples and boundary-pair checks against the local database (`artifacts/taxability/research/regions/`).
+- Attribute sets: `attributes-dev` (development) and `evals-attributes` (held out — never read while authoring rules).
 
+## Cities and products
+
+The largest taxability benchmark scores real street addresses against published state and local statements built independently from engine rules (`scripts/bench-cities.mts`):
+
+1. Blind writers collect cited official statements (place, product, deciding facts, treatment/rate, verbatim quote verified against the archive).
+2. The case builder joins statements to real interior addresses (≥ 60 m from Census boundaries) and holds out 1/3 by place and state/product. Never edit compiled cases by hand.
+3. Run and compare by case ID:
+
+```bash
+pnpm bench cities CASES_DIR OUT_DIR --rates OUT_DIR/rates.json
+```
+
+Use a directory of city JSONL files, such as `artifacts/sets/dev/taxability/IN/cities`.
+Empty selections, duplicate case IDs and rejected sale facts fail the run.
+Check `invalid.txt` for excluded facts. The rate cache now keys each address
+by its location, sale date and label date. Older address-only entries are
+ignored. Start a fresh cache when the underlying rates or boundaries change.
+The development coverage report rejects held-out paths, including the
+organized test folders and links to them.
+
+Scoring semantics:
+- **Complete answer required:** a case is **right** only when every statement check passes *and* the API returns a final rate. Part-level checks without a final rate are reported separately on `parts (checks only)`.
+- **Checks covered:** state/local/named-place taxability, state product rates, separate taxes (rate or fixed `amount`/`per`), completeness ("no further separate tax"), and full combined rate where established.
+- **Decline reasons (`declinedAs`):** `rules_open` (unresolved rule/blocker), `no_attribute` (fact not yet in API schema), or `case_could_settle` (narrower code/fact/choice available).
+- **Diagnostic comparisons:** `summary.txt` also reports what the plain general rate would have scored on open cases (`default`), and optional `--usual-annotations` / `--catalog-defaults` flags evaluate proposed defaults without changing the primary score or API behavior.
+
+Limits: Census outlines stand in for city limits; sub-city taxes are omitted unless mapped; combined rates are expected only when the place ledger confirms complete coverage.
+
+## Organized local sets
+
+Run `pnpm bench organize` to build a clean dev/test directory view under `artifacts/sets/` (`dev|test` × `general|taxability` × `<STATE>`). Keep `artifacts/sets/` private and edit only source files listed in `artifacts/sets/manifest.json`. Standard release commands read the original pinned inputs.

@@ -1,9 +1,9 @@
 /**
- * The monthly look for news (docs/maintenance/taxability.md):
+ * The fortnightly look for news (docs/maintenance/taxability.md):
  * fetchTaxabilitySources downloads every page a rule cites and every page
- * on the watch list (rules/watch.json: each agency's notices and bulletin
+ * on the watch list (each agency's notices and bulletin
  * indexes) again, files the new copies in the raw-source archive
- * (artifacts/sources, where a changed page keeps its older copy), and
+ * (where a changed page keeps its older copy), and
  * reports what changed in their text and which cited quotes are gone.
  *
  * Pages are compared as text (pageText), so a new timestamp isn't news,
@@ -12,15 +12,18 @@
  * challenge or error page never filed over a good copy.
  */
 import { execFileSync } from "node:child_process";
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import tls from "node:tls";
+import { gunzipSync } from "node:zlib";
+import { unzipSync } from "fflate";
 import { copiesByUrl, downloadedBytes, sourcesRoot } from "../ingest/archive.js";
-import { readRuleFiles, RULE_FILE, RULES_DIR } from "./rules/index.js";
+import { readXlsx } from "../ingest/states/sources.js";
+import { evidenceRows, readRuleFiles, readTaxFiles, RULE_FILE, RULES_DIR } from "./rules/index.js";
 
-export const WATCH_FILE = path.join(RULES_DIR, "watch.json");
-const INTERMEDIATES_FILE = path.join(RULES_DIR, "intermediates.pem");
+const WATCH_FILE = path.join(RULES_DIR, "watch.json");
+const INTERMEDIATES_FILE = new URL("../../../src/taxability/rules/intermediates.pem", import.meta.url).pathname;
 
 const BROWSER = "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/130 Safari/537.36 OpenTaxRate";
 
@@ -85,14 +88,9 @@ export function evidenceLink(sha256: string, quote?: string, options: { startOnl
   return `${EVIDENCE}/sha256/${sha256}${fragment}`;
 }
 
-/** A PDF page's text as the evidence archive shows it: lines joined into
- *  paragraphs, blank lines kept as breaks (evidence/worker.js pdfPage). */
-export const pdfParagraphs = (page: string) =>
-  page.split(/\n\s*\n/).map((p) => p.split("\n").map((l) => l.trim()).filter(Boolean).join(" ")).filter(Boolean);
-
 /** A dated Wayback Machine snapshot: its contents never change, so once
  *  archived it isn't fetched again. */
-export const snapshot = (url: string) => /^https?:\/\/web\.archive\.org\/web\/\d{8,14}(?:[a-z]{2}_)?\//.test(url);
+const snapshot = (url: string) => /^https?:\/\/web\.archive\.org\/web\/\d{8,14}(?:[a-z]{2}_)?\//.test(url);
 
 /** The name a newly archived page is filed under: its own, but with an
  *  extension when its path has none, so ".../pst" can't collide with the
@@ -100,7 +98,7 @@ export const snapshot = (url: string) => /^https?:\/\/web\.archive\.org\/web\/\d
 export function fileName(url: string, bytes: Uint8Array): string | undefined {
   const last = decodeURIComponent(new URL(url).pathname).split("/").filter(Boolean).at(-1);
   if (!last || /\.[a-z0-9]{2,5}$/i.test(last)) return undefined;
-  return `${last}.${Buffer.from(bytes.slice(0, 5)).toString("latin1") === "%PDF-" ? "pdf" : "html"}`;
+  return `${last}.${Buffer.from(bytes.slice(0, 5)).toString("latin1") === "%PDF-" ? "pdf" : isXlsx(bytes) ? "xlsx" : "html"}`;
 }
 
 /** The name a page is filed under from a local copy: always the URL's,
@@ -200,7 +198,7 @@ function utf16WithoutMark(bytes: Uint8Array): "utf-16le" | "utf-16be" | undefine
  *  of valid UTF-8 (a windows-1252 page's curly quote or bullet) is read in
  *  the page's declared single-byte encoding, else windows-1252, so no
  *  U+FFFD stands in for it. Valid UTF-8 is always read as UTF-8. */
-export function decodeText(bytes: Uint8Array): string {
+function decodeText(bytes: Uint8Array): string {
   if (bytes[0] === 0xef && bytes[1] === 0xbb && bytes[2] === 0xbf) bytes = bytes.subarray(3);
   else if (bytes[0] === 0xff && bytes[1] === 0xfe) return new TextDecoder("utf-16le").decode(bytes.subarray(2));
   else if (bytes[0] === 0xfe && bytes[1] === 0xff) return new TextDecoder("utf-16be").decode(bytes.subarray(2));
@@ -228,6 +226,15 @@ export function decodeText(bytes: Uint8Array): string {
   return out + valid.decode(bytes.subarray(start));
 }
 
+/** A spreadsheet (.xlsx): a zip holding a workbook. */
+function isXlsx(bytes: Uint8Array): boolean {
+  if (!(bytes[0] === 0x50 && bytes[1] === 0x4b && bytes[2] === 0x03 && bytes[3] === 0x04)) return false;
+  try {
+    return Object.keys(unzipSync(bytes, { filter: (f) => f.name === "xl/workbook.xml" })).length > 0;
+  } catch {
+    return false;
+  }
+}
 /** An OLE2 compound file (a Word 97–2003 .doc, an old .xls): D0 CF 11 E0. */
 const isCompoundFile = (bytes: Uint8Array) => bytes[0] === 0xd0 && bytes[1] === 0xcf && bytes[2] === 0x11 && bytes[3] === 0xe0;
 
@@ -251,7 +258,7 @@ function has(command: string) {
  *  most text so, paragraphs ending in a carriage return) and of UTF-16LE
  *  text, in file order. The fallback carries some of the file's own names
  *  (styles, fonts) as lines of their own; a quote is still found whole. */
-export function wordText(bytes: Uint8Array): string {
+function wordText(bytes: Uint8Array): string {
   for (const [command, args] of [["antiword", ["-w", "0"]], ["catdoc", ["-w"]]] as const) {
     if (!has(command)) continue;
     const dir = mkdtempSync(path.join(tmpdir(), "otr-doc-"));
@@ -313,7 +320,15 @@ function csvFields(line: string): string[] {
  *  a PDF through pdftotext, a Word .doc through wordText, HTML without
  *  scripts, styles and tags, one line per block, any text in its own
  *  encoding (decodeText); null when it can't be read. */
-export function pageText(bytes: Uint8Array, options: { ignoreColumns?: string[] } = {}): string | null {
+export function pageText(bytes: Uint8Array, options: { ignoreColumns?: string[]; layout?: boolean } = {}): string | null {
+  // Archived response bodies can be gzip-compressed on disk.
+  if (bytes[0] === 0x1f && bytes[1] === 0x8b) {
+    try {
+      bytes = gunzipSync(bytes);
+    } catch {
+      return null;
+    }
+  }
   const head = Buffer.from(bytes.slice(0, 5)).toString("latin1");
   if (head === "%PDF-") {
     const dir = mkdtempSync(path.join(tmpdir(), "otr-page-"));
@@ -321,7 +336,8 @@ export function pageText(bytes: Uint8Array, options: { ignoreColumns?: string[] 
       writeFileSync(path.join(dir, "page.pdf"), bytes);
       // Reading order, not the page's layout: a two-column page laid out
       // side by side splits every sentence across its columns.
-      return execFileSync("pdftotext", [path.join(dir, "page.pdf"), "-"], { maxBuffer: 64 << 20, stdio: ["ignore", "pipe", "ignore"] }).toString("utf8");
+      const extract = (...args: string[]) => execFileSync("pdftotext", [...args, path.join(dir, "page.pdf"), "-"], { maxBuffer: 64 << 20, stdio: ["ignore", "pipe", "ignore"] }).toString("utf8");
+      return options.layout ? extract() + "\n" + extract("-layout") : extract();
     } catch {
       return null;
     } finally {
@@ -330,7 +346,19 @@ export function pageText(bytes: Uint8Array, options: { ignoreColumns?: string[] 
   }
   // A Word .doc (Florida's rules): its text, never its binary.
   if (isCompoundFile(bytes)) return wordText(bytes);
+  // A spreadsheet: each row's cells joined by commas, a CSV line, sheet by sheet.
+  if (isXlsx(bytes)) return [...readXlsx(bytes).values()].map((rows) => rows.map((r) => r.join(",")).join("\n")).join("\n\n");
   const text = decodeText(bytes);
+  // A structured response can contain HTML in string values. Preserve the
+  // original JSON so a quote can identify its exact record and decision.
+  if (/^\s*[{\[]/.test(text)) {
+    try {
+      JSON.parse(text);
+      return text;
+    } catch {
+      // Other kinds of text may also start with a brace or bracket.
+    }
+  }
   if (options.ignoreColumns?.length) {
     const [header, ...rows] = text.split(/\r?\n/);
     const names = csvFields(header);
@@ -373,6 +401,7 @@ const unhyphenated = (looseText: string) => looseText.replace(/-/g, "").replace(
  *  failing that, whether it is once hyphens are left out on both sides (a
  *  line-end hyphen extraction dropped). Nothing else is loosened. */
 export const quoteOnPage = (text: string, quote: string) => {
+  if (text.includes(quote)) return true;
   const page = loose(text), wanted = loose(quote);
   if (page.includes(wanted)) return true;
   const bare = unhyphenated(wanted).trim();
@@ -478,7 +507,7 @@ export const looseForTest = (s: string) => ({ loose: loose(s), mapped: looseMapp
 /** A host that answered with a challenge, not the page. */
 export const challenged = (text: string) => /just a moment\.\.\.|cf-chl|enable javascript and cookies to continue|access denied/i.test(text.slice(0, 4000));
 
-export interface SourceCheck {
+interface SourceCheck {
   url: string;
   /** Watch-list page, cited page, or both. */
   role: Array<"watched" | "cited">;
@@ -497,7 +526,7 @@ export interface SourceCheck {
  * on it. A challenge or error page is never filed over a good copy.
  */
 export async function fetchTaxabilitySources(options: { dir?: string; watchFile?: string } = {}): Promise<SourceCheck[]> {
-  const { rules } = readRuleFiles(options.dir);
+  const rules = evidenceRows(readRuleFiles(options.dir));
   const watch = JSON.parse(readFileSync(options.watchFile ?? WATCH_FILE, "utf8")) as Watched[];
   const ignoreColumns = new Map(watch.filter((w) => w.ignoreColumns).map((w) => [w.url, w.ignoreColumns!]));
   trustListedIntermediates();
@@ -527,7 +556,7 @@ export async function fetchTaxabilitySources(options: { dir?: string; watchFile?
     lastAsked.set(host, Date.now());
     // The newest copy, from a fetch or an Internet Archive capture.
     const before = copies.get(url)?.at(-1);
-    const reading = { ignoreColumns: ignoreColumns.get(url) };
+    const reading = { layout: true, ignoreColumns: ignoreColumns.get(url) };
     const oldText = before ? pageText(new Uint8Array(readFileSync(path.join(root, before.file))), reading) : null;
     if (before && snapshot(url)) {
       const missing = (quotes.get(url) ?? []).filter((q) => oldText !== null && !quoteOnPage(oldText, q.quote));
@@ -599,36 +628,14 @@ export function describeSourceChecks(checks: SourceCheck[]): string {
   return lines.join("\n") + "\n";
 }
 
-/**
- * The rules added or changed since `ref` (a git revision), each checked
- * the way a reviewer would: every citation quotes its page, the page is in
- * the archive, and the quote is on it. What an unattended run must pass
- * before a rule change goes to main (docs/maintenance/taxability.md);
- * an empty list of problems means it may.
- */
-export function verifyChangedRules(ref: string, dir = RULES_DIR): { changed: string[]; removed: string[]; problems: string[] } {
+/** Compare two rule directories and check changed citations against archived pages. */
+export function verifyChangedRules(baseline: string, dir = RULES_DIR): { changed: string[]; removed: string[]; problems: string[] } {
   const key = (r: { tax: string; code: string; from: string }) => `${r.tax} ${r.code} ${r.from}`;
   const before = new Map<string, string>();
-  // A ref that can't be read is an error, not "every rule is new": that
-  // would pass with no removal reported.
-  const git = (...args: string[]) => execFileSync("git", args, { encoding: "utf8", maxBuffer: 64 << 20, stdio: ["ignore", "pipe", "pipe"] });
-  try {
-    git("rev-parse", "--verify", "--quiet", `${ref}^{commit}`);
-  } catch {
-    throw new Error(`${ref} isn't a commit this repository has.`);
-  }
-  // ref:path reads from the repository's root, wherever this runs.
-  const relative = path.relative(git("rev-parse", "--show-toplevel").trim(), RULES_DIR);
-  let listed = "";
-  try {
-    listed = git("ls-tree", "--name-only", `${ref}:${relative}`);
-  } catch {
-    // The folder isn't at ref (before the rules moved here): every rule is new.
-  }
-  for (const file of listed.split("\n").filter((f) => RULE_FILE.test(f)))
-    for (const r of JSON.parse(git("show", `${ref}:${relative}/${file}`)) as Array<{ tax: string; code: string; from: string }>)
-      before.set(key(r), canonical(r));
-  const { rules } = readRuleFiles(dir);
+  const previous = baselineRows(baseline);
+  if (!previous.length || path.resolve(baseline) === path.resolve(dir)) throw Error("Expected a separate, populated policy baseline");
+  for (const { file, ...rule } of previous) before.set(key(rule), canonical(rule));
+  const rules = evidenceRows(readRuleFiles(dir));
   const copies = copiesByUrl();
   const root = sourcesRoot();
   const changed: string[] = [];
@@ -636,7 +643,7 @@ export function verifyChangedRules(ref: string, dir = RULES_DIR): { changed: str
   // Many rules cite one page: read each once.
   const texts = new Map<string, string | null>();
   const textOf = (file: string) => {
-    if (!texts.has(file)) texts.set(file, pageText(new Uint8Array(readFileSync(path.join(root, file)))));
+    if (!texts.has(file)) texts.set(file, pageText(new Uint8Array(readFileSync(path.join(root, file))), { layout: true }));
     return texts.get(file)!;
   };
   for (const r of rules) {
@@ -656,7 +663,8 @@ export function verifyChangedRules(ref: string, dir = RULES_DIR): { changed: str
         problems.push(`${where}: the page isn't archived (run ingest --kind taxability, which files it)`);
         continue;
       }
-      if (!held.some((copy) => { const text = textOf(copy.file); return text !== null && quoteOnPage(text, c.quote!); }))
+      if (!held.some((copy) => textOf(copy.file)?.includes(c.quote!))
+        && !held.some((copy) => { const text = textOf(copy.file); return text !== null && quoteOnPage(text, c.quote!); }))
         problems.push(`${where}: the quote isn't on any archived copy of the page`);
     }
   }
@@ -665,6 +673,37 @@ export function verifyChangedRules(ref: string, dir = RULES_DIR): { changed: str
   const now = new Set(rules.map((r) => key(r)));
   const removed = [...before.keys()].filter((k) => !now.has(k));
   return { changed, removed, problems };
+}
+
+/** A baseline's rows: as readRuleFiles reads them or, for a baseline filed
+ *  under an older schema that no longer validates (a sale fact removed since),
+ *  each rule as filed. The baseline is only what changes are measured from:
+ *  the rules being verified are still read and checked in full, and a rule
+ *  whose filed text differs from it counts as changed, its quotes checked. */
+function baselineRows(dir: string): Array<{ file: string; tax: string; code: string; from: string }> {
+  try {
+    return evidenceRows(readRuleFiles(dir));
+  } catch {
+    const rows = readdirSync(dir).filter((f) => RULE_FILE.test(f)).sort()
+      .flatMap((file) => (JSON.parse(readFileSync(path.join(dir, file), "utf8")) as Array<{ tax: string; code: string; from: string }>).map((r) => ({ ...r, file })));
+    return [...rows, ...evidenceRows({ rules: [], entries: readTaxFiles(dir).entries })];
+  }
+}
+
+/** Removals a person approved (`taxability verify --approved FILE`): a JSON
+ *  list of `{ rule: "<tax> <code> <from>", approved: who and when, why }`.
+ *  A removed rule not on it still fails; an entry naming no removed rule is
+ *  reported, as it approves nothing. */
+export function approvedRemovals(file: string, removed: string[]): { approved: string[]; unapproved: string[]; unused: string[] } {
+  const entries = JSON.parse(readFileSync(file, "utf8")) as Array<{ rule: string; approved: string; why: string }>;
+  const bad = entries.filter((e) => !e.rule || !e.approved?.trim() || !e.why?.trim());
+  if (bad.length) throw Error(`${file}: each approval names the rule, who approved it and why: ${bad.map((e) => e.rule).join(", ")}`);
+  const listed = new Set(entries.map((e) => e.rule));
+  return {
+    approved: removed.filter((r) => listed.has(r)),
+    unapproved: removed.filter((r) => !listed.has(r)),
+    unused: [...listed].filter((r) => !removed.includes(r)),
+  };
 }
 
 /** A rule as text with its keys sorted, so key order isn't a change. */
