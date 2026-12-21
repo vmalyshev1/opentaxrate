@@ -24,8 +24,9 @@
 import { createHash } from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
+import { dataDir } from "../src/paths.ts";
 
-const ROOT = new URL("../artifacts/bench/", import.meta.url).pathname;
+const ROOT = path.join(dataDir(), "bench") + path.sep;
 /** BENCH_CASES and BENCH_ANSWERS point at another set (a pool split), whose
  *  rows may not have an expected rate yet: they are asked, not scored. */
 const CASES = process.env.BENCH_CASES || path.join(ROOT, "cases");
@@ -356,12 +357,15 @@ async function pipeline(c: Case, replayFile?: string, publicProviders?: string):
   });
   // Geocodio's free tier is daily and shared with standardization, so its
   // calls go through the shared budget (GEOCODIO_DAILY_CAP); the rest are
-  // unmetered for a benchmark.
+  // unmetered for a benchmark. A replayed answer is no call: it takes no
+  // slot, so parallel splits can't skip it (the queue is spaced in time)
+  // and fall through to a live provider, and a rerun gives the same answer.
   const { postgresGeocodeBudget } = await import("../src/geocoding/budget.js");
+  const replayed = (p: { id: string }) => `${p.id}|${c.id}` in replay;
   const locate = createLocator(c, {
     providers,
     budget: {
-      reserve: async (p) => (p.id === "geocodio" ? postgresGeocodeBudget.reserve(p) : true),
+      reserve: async (p) => (p.id === "geocodio" && !replayed(p) ? postgresGeocodeBudget.reserve(p) : true),
       success: (p) => postgresGeocodeBudget.success(p),
       failure: (p, e) => postgresGeocodeBudget.failure(p, e),
     },

@@ -6,7 +6,8 @@
  *       &describe=hot rotisserie chicken          ...or the sale in plain words (taxability/describe.ts)
  *       &include=trace                            ...and how it was placed
  *   GET /v1/coverage                              each state's method and files
- *   GET /v1/openapi.json                          the two above, as OpenAPI 3.1 (api-schema.ts)
+ *   GET /v1/products and /v1/products/{code}      product codes, SST references, typed sale facts and catalog mappings
+ *   GET /v1/openapi.json                          lookup and discovery as OpenAPI 3.1 (api-schema.ts)
  *   GET /v1/suggest?q=                            address suggestions (suggest.ts)
  *   GET /health                                   database reachable
  * With accounts on (BETTER_AUTH_SECRET, auth.ts):
@@ -30,8 +31,8 @@
  * OPENTAXRATE_CORS_ORIGINS, a per-IP limit on /v1/rate
  * (OPENTAXRATE_PUBLIC_LIMIT, limits.ts) for the public tier, a cache of
  * public answers (OPENTAXRATE_CACHE_HOURS, cache.ts), and suggestions
- * relayed to a Photon (OPENTAXRATE_PHOTON_URL, with
- * OPENTAXRATE_SUGGEST_LIMIT).
+ * relayed to a Photon (OPENTAXRATE_PHOTON_URL) or, for country=ca, to Pelias
+ * (PELIAS_URL), with OPENTAXRATE_SUGGEST_LIMIT.
  */
 import type { Context } from "hono";
 import { createRoute, OpenAPIHono } from "@hono/zod-openapi";
@@ -40,9 +41,9 @@ import { z } from "zod";
 import { sql } from "drizzle-orm";
 import { db } from "./db/client.js";
 import { salesTaxDataReleases } from "./db/schema.js";
-import { ADDRESS_RATE_STATES, addressRates, emptyTrace, type AddressRate, type Trace } from "./rates/index.js";
+import { ADDRESS_RATE_STATES, addressRates, emptyTrace, type Trace } from "./rates/index.js";
 import { RateError } from "./errors.js";
-import { lookUpRate } from "./lookup.js";
+import { lookUpRate, type LookupResult } from "./lookup.js";
 import { limitFromEnv } from "./limits.js";
 import { answerKey, cacheFromEnv } from "./cache.js";
 import { geocoderCoverage } from "./geocoding/registry.js";
@@ -56,8 +57,11 @@ import { user } from "./db/auth-schema.js";
 import { eq } from "drizzle-orm";
 import { regionSourcesFor } from "./regions.js";
 import { PARSE_HINT, parseAddress } from "./address-text.js";
-import { AddressRateSchema, CoverageSchema, ErrorSchema, RateQuerySchema } from "./api-schema.js";
-import { loadRules, parseCodes, researchedCodes, TAX_CODES, type Taxability, type TaxCode } from "./taxability/index.js";
+import { AddressRateSchema, CoverageSchema, ErrorSchema, ProductDetailSchema, ProductMatchSchema, RateQuerySchema, RateSummarySchema } from "./api-schema.js";
+import { definitionsFor, parseFacts, productFacts, type FactField, type SaleFacts } from "./taxability/facts.js";
+import { sstReference } from "./taxability/matrix.js";
+import { CATALOG_KEYS, fromCatalog, MAPPING, normalizeCatalogCode, type Catalog, type Entry, type MappedFacts } from "./taxability/code-mapping.js";
+import { isPublicCode, loadRules, namedCode, parseCodes, publicDescription, PUBLIC_CODES, researchedCodes, subcodesOf, type SentCode, type TaxCode } from "./taxability/index.js";
 import { isProvince, provinceParts } from "./rates/canada.js";
 
 const query = RateQuerySchema;
@@ -77,6 +81,8 @@ if (auth) app.on(["GET", "POST"], "/api/auth/*", (c) => auth.handler(c.req.raw))
 const access = resolveAccess(process.env, auth);
 app.use("/v1/rate", access);
 app.use("/v1/coverage", access);
+app.use("/v1/products", access);
+app.use("/v1/products/:code", access);
 
 const limit = limitFromEnv();
 if (limit) app.use("/v1/rate", (c, next) => (c.var.access.tier === "public" ? limit(c, next) : next()));
@@ -88,15 +94,29 @@ if (suggest) {
   app.get("/v1/suggest", suggest);
 }
 
-const answers = cacheFromEnv<AddressRate & { taxability?: Record<string, Taxability>; trace?: Trace }>();
+const responseSchema = z.union([AddressRateSchema, RateSummarySchema]);
+type RateResponse = z.input<typeof responseSchema>;
+const answers = cacheFromEnv<RateResponse>();
+
+function formatRate(rate: LookupResult, detail: Query["detail"]): RateResponse {
+  // The summary schema selects only the compact fields, including requested expansions.
+  if (detail === "summary") return RateSummarySchema.parse(rate);
+  if (detail !== "rules" || !rate.taxability) return rate;
+  const taxability = Object.fromEntries(Object.entries(rate.taxability).map(([code, item]) => {
+    const taxes = item.taxes.map(group => {
+      if (!group.rule) return group;
+      const { citations, ...rule } = group.rule;
+      return { ...group, rule };
+    });
+    return [code, { ...item, taxes }];
+  }));
+  return { ...rate, taxability };
+}
 
 app.get("/health", async (c) => {
   await db.execute(sql`select 1`);
   return c.json({ ok: true });
 });
-
-/** An answer, checked at compile time against the spec's 200. */
-const fits = (answer: z.input<typeof AddressRateSchema>) => answer;
 
 const json = <T extends z.ZodType>(schema: T, description: string) => ({ content: { "application/json": { schema } }, description });
 const refusal = (description: string) => json(ErrorSchema, description);
@@ -109,7 +129,7 @@ const rateRoute = createRoute({
   description: "Give the address as one line (address) or as fields (state, street, city, zip). Rates are decimals: 0.1055 is 10.55%.",
   request: { query },
   responses: {
-    200: json(AddressRateSchema, "The rate, split into the taxes that make it up."),
+    200: json(responseSchema, "The rate, split into the taxes that make it up."),
     400: refusal("A parameter failed validation, or address couldn't be read; the message says what's missing (BAD_REQUEST)."),
     401: refusal("The key isn't one we issued (INVALID_API_KEY)."),
     402: refusal("The key's credit doesn't cover the lookup (NO_CREDITS)."),
@@ -122,15 +142,24 @@ const rateRoute = createRoute({
 });
 
 // Registered for the spec; the handler validates with the same schema, and
-// fits() checks its answer against the 200's.
+// formatRate selects the requested response shape.
 app.openAPIRegistry.registerPath(rateRoute);
 app.get(rateRoute.path, async (c) => {
   const badRequest = (error: string) => c.json({ error, code: "BAD_REQUEST" }, 400);
   const parsed = query.safeParse(c.req.query());
-  if (!parsed.success) return badRequest(usage);
-  const { include: includeParam, address, code, describe, ...fields } = parsed.data;
+  if (!parsed.success) return badRequest(parsed.error.issues.some(i => i.path[0] === "detail") ? "detail must be summary, rules or full." : usage);
+  const { include: includeParam, address, code, describe, facts: rawFacts, ...fields } = parsed.data;
   const codes = code ? parseCodes(code) : { codes: [] };
-  if ("unknown" in codes) return badRequest(`code "${codes.unknown}" isn't one of: ${Object.keys(TAX_CODES).join(", ")}.`);
+  if ("unknown" in codes) return badRequest(`code "${codes.unknown}" isn't one of: ${PUBLIC_CODES.join(", ")} (or a Streamlined sst.NNNNN code).`);
+  let facts: SaleFacts | undefined;
+  if (rawFacts !== undefined) {
+    if (codes.codes.length !== 1 || describe) return badRequest("Send facts with exactly one code and without describe.");
+    try {
+      facts = parseFacts(JSON.parse(rawFacts));
+    } catch {
+      return badRequest("facts must be a JSON object of recognized sale facts with valid values.");
+    }
+  }
   if (describe && codes.codes.length > 1) return badRequest("describe= names one item: send it alone, or beside one code.");
   // Reading text costs a model call: keyed callers only.
   if (describe && c.var.access.tier !== "keyed")
@@ -144,12 +173,13 @@ app.get(rateRoute.path, async (c) => {
     ...fields,
     ...(codes.codes.length ? { codes: codes.codes } : {}),
     ...(describe ? { describe } : {}),
+    ...(facts ? { facts } : {}),
     state,
     street: fields.street || from?.street || "",
     city: fields.city || from?.city || "",
     zip: fields.zip ?? (from?.zip || undefined),
   };
-  const include = [...new Set((includeParam ?? "").split(",").map((s) => s.trim()).filter((s) => s === "trace" || s === "regions"))];
+  const include = [...new Set((includeParam ?? "").split(",").map((s) => s.trim()).filter((s) => s === "trace" || s === "regions" || s === "facts"))];
   const trace = include.includes("trace") ? emptyTrace() : undefined;
   const date = q.date ?? new Date().toISOString().slice(0, 10);
   c.header("X-OpenTaxRate-Tier", c.var.access.tier);
@@ -160,10 +190,11 @@ app.get(rateRoute.path, async (c) => {
   const cached = key ? answers!.get(key) : undefined;
   if (cached) return c.json(cached);
   try {
-    const rate = await lookUpRate({ ...q, date }, { trace, regions: include.includes("regions"), policy: policyFor(c.var.access) });
-    const answer = trace ? { ...rate, trace } : rate;
+    const rate = await lookUpRate({ ...q, date }, { trace, regions: include.includes("regions"), includeFacts: include.includes("facts"), policy: policyFor(c.var.access) });
+    const formatted = formatRate(rate, q.detail);
+    const answer = trace ? { ...formatted, trace } : formatted;
     if (key) answers!.set(key, answer);
-    return c.json(fits(answer));
+    return c.json(answer);
   } catch (error) {
     if (!(error instanceof RateError)) throw error;
     if (trace && error.status === 422) return c.json({ error: error.message, code: error.code, trace }, 422);
@@ -171,7 +202,7 @@ app.get(rateRoute.path, async (c) => {
   }
 });
 
-type Query = Omit<z.infer<typeof query>, "address" | "state" | "code" | "describe"> & { state: string; date: string; codes?: TaxCode[]; describe?: string };
+type Query = Omit<z.infer<typeof query>, "address" | "state" | "code" | "describe" | "facts"> & { facts?: SaleFacts; state: string; date: string; codes?: SentCode[]; describe?: string };
 
 /** A lookup with a key: charged, answered from the caller's own recent
  *  answers when it can, and logged. */
@@ -191,10 +222,10 @@ async function keyedLookup(
       402,
     );
   const key = answerKey(q, include);
-  const { codes, ...rest } = q;
+  const { codes, facts, ...rest } = q;
   const logged = {
     answerKey: key,
-    query: Object.fromEntries(Object.entries({ ...rest, code: codes?.join(","), include: include.join(",") }).filter(([, v]) => v)) as Record<string, string>,
+    query: Object.fromEntries(Object.entries({ ...rest, facts: JSON.stringify(facts), code: codes?.join(","), include: include.join(",") }).filter(([, v]) => v)) as Record<string, string>,
   };
   // Only the tax answer is kept: a traced lookup (geocoders' points,
   // outlines) is never stored, so it's never answered from history either.
@@ -217,14 +248,15 @@ async function keyedLookup(
   const done = (status: number, response: unknown, charged: number) =>
     logRequest(caller, { ...logged, status, response, cached: false, providers: budget.paid, chargedMicros: charged, geoCostMicros: budget.spentMicros, ms: Date.now() - started });
   try {
-    const rate = await lookUpRate(q, { trace, regions: include.includes("regions"), policy: policyFor(a), budget });
-    const answer = trace ? { ...rate, trace } : rate;
+    const rate = await lookUpRate(q, { trace, regions: include.includes("regions"), includeFacts: include.includes("facts"), policy: policyFor(a), budget });
+    const formatted = formatRate(rate, q.detail);
+    const answer = trace ? { ...formatted, trace } : formatted;
     // An answer the model couldn't read the text for is logged, but never
     // replayed from history: the next ask tries the model again.
     const degraded = Object.values(rate.taxability ?? {}).some((t) => "interpreted" in t && t.interpreted?.unavailable);
     if (degraded) logged.answerKey = `${key}|unavailable`;
-    await done(200, rate, price);
-    return c.json(fits(answer));
+    await done(200, formatted, price);
+    return c.json(answer);
   } catch (error) {
     if (a.userId) await refund(a.userId, price);
     if (!(error instanceof RateError)) {
@@ -301,6 +333,69 @@ const prune = () => pruneRequests().catch((error) => console.error(error));
 setTimeout(prune, 60_000).unref();
 setInterval(prune, 86_400_000).unref();
 
+const product = (code: TaxCode) => ({ code, description: publicDescription(code), sstReference: sstReference(code) });
+// The fields present, so an absent safe or facts stays absent in the JSON.
+const pick = <T extends object, K extends keyof T>(o: T, keys: K[]) =>
+  Object.fromEntries(keys.filter((k) => o[k] !== undefined).map((k) => [k, o[k]])) as Pick<T, K>;
+// A mapping's facts under the group.field names the API uses ("buyer.use").
+const grouped = <T extends { facts?: MappedFacts }>(e: T): T =>
+  e.facts ? { ...e, facts: Object.fromEntries(Object.entries(e.facts).map(([k, v]) => [Object.keys(definitionsFor(new Set([k as FactField])))[0], v])) } : e;
+const mappingsOf = (code: TaxCode) =>
+  Object.fromEntries(CATALOG_KEYS.map((c) => [c, (MAPPING[code]?.[c] ?? []).map((e) => grouped(pick(e, ["code", "name", "fit", "safe", "facts", "note"])))])) as Record<Catalog, Entry[]>;
+// Named codes only; /v1/products/{code} still answers for an sst.NNNNN code.
+const products = PUBLIC_CODES.map(product);
+
+const FROM = /^(streamlined|stripe|taxjar|avalara):(\S{1,40})$/i;
+
+app.openapi(createRoute({
+  method: "get",
+  path: "/v1/products",
+  operationId: "listProducts",
+  summary: "Supported product codes and their exact SST references",
+  request: {
+    query: z.object({
+      from: z.string().optional().openapi({
+        description: `A catalog's code as catalog:code (${CATALOG_KEYS.join(", ")}), e.g. stripe:txcd_10103001: lists only our codes it maps to, closest first, each with its match.`,
+        example: "stripe:txcd_10103001",
+      }),
+    }),
+  },
+  responses: {
+    200: json(z.array(ProductMatchSchema), "Every listed product code; with from=, the listed codes the catalog's code maps to (none: an empty list). Streamlined sst.NNNNN and codes held for research are accepted too."),
+    400: refusal("from= isn't catalog:code with a known catalog."),
+    401: refusal("Invalid key."),
+  },
+}), c => {
+  const from = c.req.query("from");
+  if (from === undefined) return c.json(products, 200);
+  const [, name, typed] = FROM.exec(from.trim()) ?? [];
+  if (!name) return c.json({ code: "BAD_REQUEST" as const, error: `from takes catalog:code, the catalog one of ${CATALOG_KEYS.join(", ")}.` }, 400);
+  const catalog = name.toLowerCase() as Catalog;
+  return c.json(fromCatalog(catalog, typed).map((t) => ({
+    ...product(t.code),
+    match: { catalog, code: normalizeCatalogCode(catalog, typed), ...grouped(pick(t, ["name", "fit", "safe", "facts", "note"])) },
+  })), 200);
+});
+
+app.openapi(createRoute({
+  method: "get",
+  path: "/v1/products/{code}",
+  operationId: "getProduct",
+  summary: "Typed sale facts used by loaded rules for this product across jurisdictions and dates",
+  request: { params: z.object({ code: z.string() }) },
+  responses: {
+    200: json(ProductDetailSchema, "Optional facts keyed by group.field. Use include=facts on a rate lookup for a specific sale."),
+    400: refusal("Unknown product code."),
+    401: refusal("Invalid key."),
+  },
+}), async c => {
+  const { code } = c.req.valid("param");
+  // A raw row code with a named code (sst.51300) answers as that code, under the code sent.
+  const named = namedCode(code);
+  if (!named) return c.json({ code: "BAD_REQUEST" as const, error: "Unknown product code." }, 400);
+  return c.json({ ...product(named), code, subcodes: subcodesOf(named).filter(isPublicCode), facts: productFacts(named, await loadRules()), mappings: mappingsOf(named) }, 200);
+});
+
 const coverageRoute = createRoute({
   method: "get",
   path: "/v1/coverage",
@@ -328,7 +423,7 @@ app.openapi(coverageRoute, async (c) => {
   return c.json(
     ADDRESS_RATE_STATES.map((state) => ({
       state,
-      taxabilityCodes: rules ? researchedCodes(state, partsOf(state), today, rules) : [],
+      taxabilityCodes: rules ? researchedCodes(state, partsOf(state), today, rules).filter(isPublicCode) : [],
       method: addressRates.method(state),
       geocoders: geocoderCoverage(policyFor(c.var.access)),
       regionSources: regionSourcesFor(state),

@@ -5,13 +5,13 @@
  * so the evidence archive shows this text beside the PDF, where a link can
  * open at the quote; the PDF stays the evidence.
  *
- * Kept by the PDF's SHA-256 in artifacts/evidence-text/<sha256>.json
+ * Kept by the PDF's SHA-256 in artifacts/evidence/text/<sha256>.json
  * (derived, and made again from the PDF at will) and in the evidence
  * bucket as text/<sha256>.json. Beside it, machine-made readings that are
  * never evidence and never checked against (docs/data.md#evidence):
  * <sha256>.machine.json, a scan's transcription by two models
- * (scripts/transcribe-scans.mts), and <sha256>.formatted.json, table
- * pages as Markdown (scripts/format-tables.mts).
+ * (scripts/evidence/transcribe-scans.mts), and <sha256>.formatted.json, table
+ * pages as Markdown (scripts/evidence/format-tables.mts).
  */
 import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
@@ -58,6 +58,8 @@ export interface PdfText {
  *  end: `end` counts on into the next page, after one character for the
  *  break (pages[page - 1] + "\n" + pages[page]). */
 export interface TextMark {
+  /** Offsets in the printed table layout instead of reading order. */
+  layout?: true;
   /** "q-" and the first 10 hex of the SHA-256 of the quote as cited. */
   id: string;
   quote: string;
@@ -81,8 +83,8 @@ export interface TextCrop {
   answers: Array<{ model: string; firstLine?: number; lastLine?: number; unusable?: string }>;
 }
 
-/** Where extracted texts are kept: beside artifacts/sources. */
-export const textDir = () => path.join(path.dirname(sourcesRoot()), "evidence-text");
+/** Where extracted texts are kept: beside artifacts/evidence/raw. */
+export const textDir = () => path.join(path.dirname(sourcesRoot()), "text");
 
 const isPdf = (bytes: Uint8Array) => Buffer.from(bytes.subarray(0, 1024)).toString("latin1").includes("%PDF-");
 
@@ -101,7 +103,7 @@ const pdftotextVersion = () => {
 
 /** The pages of a PDF's text layer, or null when the bytes aren't a PDF
  *  pdftotext can read; with `layout`, as printed (pdftotext -layout). */
-export function pdfPages(bytes: Uint8Array, options: { layout?: boolean } = {}): string[] | null {
+function pdfPages(bytes: Uint8Array, options: { layout?: boolean } = {}): string[] | null {
   if (!isPdf(bytes)) return null;
   const dir = mkdtempSync(path.join(tmpdir(), "otr-pdf-"));
   try {
@@ -158,7 +160,7 @@ export function pdfText(sha256: string, file: string): PdfText | null {
   return text;
 }
 
-/** Every PDF in artifacts/sources, older copies in previous/ included, by
+/** Every PDF in artifacts/raw-sources, older copies in previous/ included, by
  *  its SHA-256: for the scripts that read a kept text's PDF again. */
 export function pdfFilesByHash(root = sourcesRoot()): Map<string, string> {
   const found = new Map<string, string>();

@@ -38,7 +38,7 @@ import { californiaIndexedOn, californiaIndexedRate, californiaLocationIds, cali
 import { marginProbes, stateLookup, stateLookupAt } from "./state-lookups.js";
 import { and, desc, eq, gte, lte } from "drizzle-orm";
 import { db } from "../db/client.js";
-import { salesTaxJurisdictionRates } from "../db/schema.js";
+import { taxRates } from "../db/schema.js";
 import { describeParts } from "./names.js";
 import { reportingFor, type Reporting } from "./reporting.js";
 import { isProvince, postalCode, provinceParts, PROVINCES } from "./canada.js";
@@ -199,8 +199,8 @@ async function rateAt(query: AddressRateQuery, date: string): Promise<EngineRate
     if (area && (!area.outlined || !placed))
       throw new RateError(
         area.outlined
-          ? `${query.city} levies its own local tax, and this address couldn't be placed on the map to tell whether it is inside it. Confirm the rate with ${query.city}.`
-          : `${query.city} levies its own local tax and publishes no outline of where it applies. Confirm the rate with ${query.city}.`,
+          ? `${query.city} charges its own local tax, and this address couldn't be placed on the map to tell whether it is inside it. Confirm the rate with ${query.city}.`
+          : `${query.city} charges its own local tax and publishes no outline of where it applies. Confirm the rate with ${query.city}.`,
         422,
       );
   }
@@ -343,8 +343,19 @@ async function rangeRate(query: AddressRateQuery, state: string, date: string): 
   };
 }
 
+// CDTFA's address and point APIs accept no sale date. Check both ends of
+// the live lookup in California time in case it crosses local midnight.
+const californiaDay = new Intl.DateTimeFormat("en-CA", { timeZone: "America/Los_Angeles" });
+function requireCaliforniaToday(date: string, at: Date) {
+  if (date !== californiaDay.format(at))
+    throw new RateError(
+      `No verified California tax area settles this address on ${date}. CDTFA's live lookup only covers today in California.`,
+      422,
+    );
+}
+
 /** California uses a verified dated polygon first. Its official live
- *  fallback knows today's rate; the source identifies that limitation. The lookup
+ *  fallback knows only today's rate in California. The lookup
  *  needs a ZIP; without one the address's map point is asked first, then
  *  the ZIP its standardized form gives. */
 async function california(query: AddressRateQuery, date: string): Promise<EngineRate> {
@@ -368,6 +379,7 @@ async function california(query: AddressRateQuery, date: string): Promise<Engine
       source: `CDTFA indexed tax area ${local.code}, ${local.file}, on ${date}` };
   }
 
+  requireCaliforniaToday(date, new Date());
   const byAddress = (zip: string) =>
     californiaSalesTaxService.lookup({ street: query.street, city: query.city, zip });
   // CDTFA's rate at the address's map point, and at the edges of that
@@ -405,7 +417,7 @@ async function california(query: AddressRateQuery, date: string): Promise<Engine
           );
         return byAddress(standard.zip5);
       })()));
-  const today = found.lookedUpAt.slice(0, 10);
+  requireCaliforniaToday(date, new Date(found.lookedUpAt));
   return {
     state: "CA",
     rate: found.rate,
@@ -419,24 +431,24 @@ async function california(query: AddressRateQuery, date: string): Promise<Engine
     match: "authority",
     locationCode: found.locationCode,
     locationIds: californiaLocationIds(found.locationCode),
-    source: `CDTFA lookup for tax area ${found.locationCode} on ${today}${date === today ? "" : `, today's rate, not dated to ${date}`}`,
+    source: `CDTFA lookup for tax area ${found.locationCode} on ${date}`,
   };
 }
 
 /** The state's own rate on the date, from its loaded rate table (Alaska: 0). */
 async function loadedStateRate(state: string, date: string): Promise<number> {
   const [row] = await db
-    .select({ rate: salesTaxJurisdictionRates.rate })
-    .from(salesTaxJurisdictionRates)
+    .select({ rate: taxRates.rate })
+    .from(taxRates)
     .where(
       and(
-        eq(salesTaxJurisdictionRates.state, state),
-        eq(salesTaxJurisdictionRates.type, "45"),
-        lte(salesTaxJurisdictionRates.startsOn, date),
-        gte(salesTaxJurisdictionRates.endsOn, date),
+        eq(taxRates.state, state), eq(taxRates.class, "general"),
+        eq(taxRates.type, "45"),
+        lte(taxRates.startsOn, date),
+        gte(taxRates.endsOn, date),
       ),
     )
-    .orderBy(desc(salesTaxJurisdictionRates.startsOn))
+    .orderBy(desc(taxRates.startsOn))
     .limit(1);
   if (!row) throw new RateError(`This service hasn't loaded ${state}'s state rate.`, 502);
   return Number(row.rate);

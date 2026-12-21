@@ -14,16 +14,48 @@ The browser talks to three services directly:
 - OpenFreeMap's tiles, drawn with MapLibre after the first result.
 
 This app is standalone. It has its own `package.json` and lockfile, and the
-API's Docker build ignores it. It reads three things from `../src`, all at
+API's Docker build ignores it. It reads shared definitions from `../src`, all at
 build time, so the client must be built from a full checkout: the taxability
-rule files (`../src/taxability/rules/{us,ca}-*.json`), which `/sources`
+rule files (`../artifacts/taxability/rules/{us,ca}-*.json`), which `/sources`
 reduces to the pages they cite; the code list (`../src/taxability/codes.ts`)
-for `/docs/taxability`; and the `TaxCode` type, which `src/lib/codes.ts`
+for `/docs/taxability` (regrouped into about ten categories by `src/lib/docs/categories.ts`; the picker keeps `src/lib/codes.ts`'s groups), the code mapping (`code-mapping.json` through `code-mapping.ts`: every named code's Streamlined, Stripe, TaxJar and Avalara codes, and the Streamlined rows from `matrix-products.ts`; typed codes are matched with `catalog-code.ts`, the normaliser the API shares) for `/docs/code-mapping`, the shared Streamlined item labels in `matrix-products.ts` for the picker, and the `TaxCode` type, which `src/lib/codes.ts`
 checks its names against. `src/lib/offline-originals.json` lists the cited
-pages that are no longer online (written by `scripts/check-links.mts
+pages that are no longer online (written by `scripts/evidence/check-links.mts
 --write-offline`, see [data maintenance](../docs/data.md#links)): a lookup's
 citations and `/sources` name those originals without linking them, beside
 the archived copy.
+
+## Changelog
+
+The home page shows the date and first bullet of the newest entry in
+`src/lib/data-releases.json` and links to that release on `/docs/releases`.
+Keep each bullet to one change and make the first one stand alone. Use full
+month names in the notes (December 17, 2026). Keep `published` in ISO format
+for the shared UTC date formatter and preserve the release tag as the heading.
+
+## What’s sold
+
+Product taxability is in beta. The product picker, sale results, sources and API
+docs share `TaxabilityBeta.svelte`. Keep the general rate heading unmarked.
+
+The home page reads the distinct rule codes during prerendering. The picker
+groups items into eight topics and groups specialist matrix entries by product family.
+“Reference only” means no direct rule in any jurisdiction. Searches include existing API codes and matrix row
+numbers. A code with a rule somewhere can still be unresolved at a particular
+address.
+
+When the answer is open, the result asks about the sale one step at a time
+(`src/lib/result/refine.ts` picks the step, `SaleQuestions.svelte` shows it):
+the narrower kind of item, then whether the address is the seller's
+(`site=seller`) where a separate tax turns on it, then the typed facts the API
+names in `neededFacts`, then each undecided tax's own cases. The first three
+ask the API again and stay in the shared URL (`&code=`, `&site=`, `&facts=`).
+The last are already priced in the answer, so picking one changes the headline
+on the page only and resets when the answer changes. The rules and their
+sources stay closed under the questions. A comparison lists the cases instead.
+By jurisdiction, the result shows the treatment, rate, summary and rule dates.
+Expand the source count for archived titles and original links, then select
+“Excerpt” to read the quoted evidence.
 
 ## Develop
 
@@ -138,14 +170,14 @@ pnpm showcase --check   # every example still shows what its chip says, on the l
 pnpm showcase           # the same, then rewrite showcase-aurora.json
 ```
 
-The check runs in the [monthly maintenance](../docs/maintenance/cron.md). When
+The check runs in the [fortnightly maintenance](../docs/maintenance/cron.md). When
 it fails, pick new examples rather than changing what the chips claim. The map
 images are screenshots of the first slide's live result, light and dark.
 
 ## Public messaging
 
 The landing page leads with street-address lookup, published sources and explicit
-uncertainty, states what the service doesn't do (taxability, exemptions,
+uncertainty, states what the service doesn't do (buyer exemptions,
 sourcing, filing), and shows the development benchmark with correct, wrong and declined
 counts. `/sources` distinguishes tax boundaries from Census reference
 geography; `/benchmarks` separates the held-out provider comparison from the
@@ -162,9 +194,9 @@ src/lib/search/                AddressSearch (combobox), suggest() over photon/g
 src/lib/api.ts                 /v1/rate call → LookupResult (rate | refusal | limited | failed)
 src/lib/result/                RateList, Refusal, Limited, format.ts, TaxMap (lazy)
 src/lib/map/                   muted OpenFreeMap style, trace layers, circle, inset
-src/lib/pixel/                 the pixel art: wordmark, magnifier, pin, bar, progress, hourglass
+src/lib/pixel/                 the pixel art: wordmark, magnifier, bar, progress, hourglass
 static/fonts/                  Departure Mono for the wordmark (SIL OFL 1.1, license alongside)
-static/hero-pin.webp           the hero image
+static/hero.webp               the hero line drawing (charcoal ink; .line-art inverts it in dark mode)
 static/showcase-map*.webp      saved map of the showcase's single address (light, dark)
 src/lib/landing/               the empty page's showcase panel, contours and feature points
 ```
