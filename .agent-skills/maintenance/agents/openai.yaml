@@ -1,0 +1,3 @@
+interface:
+  display_name: "OpenTaxRate maintenance"
+  short_description: "Pick the right maintenance skill for a request"

@@ -6,6 +6,7 @@
 // $SPLITS, and the one-sided 95% Clopper-Pearson upper bound on the wrong
 // rate among answered ones; with BASE, every address whose grade changed
 // from that run. LIST=1 lists every wrong rate, decline and dispute.
+// LANDING=FILE writes the site's figures, if every address was answered.
 //
 // Two rules sit beside the labels, which come from each state's lookup or map:
 //   - In a Streamlined state, the state's address database is official too:
@@ -19,11 +20,12 @@ import fs from "node:fs";
 import path from "node:path";
 import { createHash } from "node:crypto";
 import { SST_FIPS } from "../../src/coverage.ts";
+import { dataDir } from "../../src/paths.ts";
 import { csv as parseCsv, jsonl as readJsonl, upper } from "./stats.ts";
 
-const ROOT = new URL("../..", import.meta.url).pathname;
-const POOL = path.join(ROOT, "artifacts/bench/pool");
-const TUNE = process.env.TUNE_DIR || path.join(ROOT, "artifacts/tuning");
+// The benchmark sets and runs sit in the caller's data folder (src/paths.ts).
+const POOL = path.join(dataDir(), "bench", "pool");
+const TUNE = process.env.TUNE_DIR || path.join(dataDir(), "bench", "runs");
 const SPLITS = (process.env.SPLITS || "batch1 batch-dev batch2 batch3 batch4 batch5 round2").split(/\s+/).filter(Boolean);
 const disputed = new Set<string>(JSON.parse(fs.readFileSync(new URL("disputes.json", import.meta.url), "utf8")).disputes.map((d: { id: string }) => d.id));
 
@@ -105,3 +107,10 @@ if (process.env.LIST)
   for (const [id, want] of official)
     if (["wrong", "declined", "right*", "disputed"].includes(grades.get(id)!)) console.log(line(grades.get(id)!, id, want, answers.get(id)));
 if (count("missing")) process.exit(1);
+if (process.env.LANDING) {
+  const wrongByState: Record<string, number> = {};
+  for (const id of [...grades.keys()].sort((a, b) => cases.get(a)!.state.localeCompare(cases.get(b)!.state)))
+    if (grades.get(id) === "wrong") wrongByState[cases.get(id)!.state] = (wrongByState[cases.get(id)!.state] ?? 0) + 1;
+  fs.writeFileSync(process.env.LANDING, JSON.stringify({ asOf: new Date().toISOString().slice(0, 10), asked: n, right,
+    wrong: count("wrong"), refused: count("declined"), wrongByState }, null, 2) + "\n");
+}

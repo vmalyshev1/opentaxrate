@@ -1,5 +1,190 @@
 [
   {
+    "tag": "data-2026-12-27",
+    "published": "2026-12-27",
+    "url": "https://github.com/equated-org/opentaxrate/releases/tag/data-2026-12-27",
+    "dump": {
+      "name": "opentaxrate-2026-12-27.dump",
+      "bytes": 1471745352
+    },
+    "changes": [
+      "Missouri's January 1 rates are loaded, from the state's January to March rate table, because its usual quarterly file isn't out yet. 175 jurisdiction codes change: Columbia goes from 7.975% to 8.975%, Cass County from 5.85% to 6.1%. The state retires 7 codes on December 31, among them all of unincorporated Lawrence County; addresses on those are refused from January 1 until the state posts its new boundary file. Addresses moving to one of 13 new codes keep their old code until then.",
+      "More local taxes on products: 107 added and 80 that had no rate now have one, across Illinois, North Carolina, Minnesota, Georgia, New York, Louisiana, South Carolina, Virginia and Michigan: hotels, meals, drinks, parking and vehicle rental. Many sales there that returned no single rate now return one. On our development cases, 1,183 more answers are right and wrong answers are unchanged.",
+      "Correction: the local sales tax on hotel rooms in Jefferson Parish, Louisiana is 3.75%, not 4.75%.",
+      "A few sales now return no single rate until a fact is given, where the old total left out a local tax: for example bakery food in Pearisburg, Virginia (6% meals tax).",
+      "Everything else is the same as data-2026-12-25-california."
+    ]
+  },
+  {
+    "tag": "data-2026-12-25-california",
+    "published": "2026-12-25",
+    "url": "https://github.com/equated-org/opentaxrate/releases/tag/data-2026-12-25-california",
+    "dump": {
+      "name": "opentaxrate-2026-12-25.dump",
+      "bytes": 1471280219
+    },
+    "changes": [
+      "California's January 1 rates are loaded. All 558 tax areas for January through March 2027 are in, each confirmed by CDTFA's own rate list for the quarter. Two rates change: Bell (10.25% to 11.25%) and Lomita (11% to 11.25%). Before this release, a California address was refused for any date from 2027-01-01.",
+      "Annexations move 50 or so California outlines slightly from January 1, the largest by about 8 km² of unincorporated land.",
+      "Everything else is the same as data-2026-12-25."
+    ]
+  },
+  {
+    "tag": "data-2026-12-25",
+    "published": "2026-12-25",
+    "url": "https://github.com/equated-org/opentaxrate/releases/tag/data-2026-12-25",
+    "dump": {
+      "name": "opentaxrate-2026-12-25.dump",
+      "bytes": 1470030513
+    },
+    "changes": [
+      "January 1 changes are loaded early. Sixteen Colorado rate changes, nine new Colorado districts, and new rates in Homer, Soldotna, Haines and Excursion Inlet, Alaska, take effect on 2027-01-01. In data-2026-12-23, a city whose rate changes that day lost its rate from January 1.",
+      "Colorado taxes downloaded and online software from 2027-01-01 (HB 26-1223), so state-collected Colorado places now do too. The 23 self-collecting cities we have rules for are unchanged.",
+      "Other rates: DC's general rate rises to 7% from 2027-10-01; Swan Valley, Idaho's 1% tax runs to 2031-12-31; the New Orleans French Quarter district is 0.245%.",
+      "Product taxability (beta) now has 56,120 dated rules for 139 product codes, up from 51,821. Most of the additions are in Missouri, Louisiana, Colorado, Iowa, Washington and Alabama. Check the cited rules before collecting tax.",
+      "Separate taxes: 115 added, 107 that had no rate now have one (mainly Texas, Washington, North Carolina and Minnesota), and seven current or announced rates corrected or updated: Alabama Mountain Lakes state lodgings (5%), South Padre Island hotels (8.5%), Urbanna, Virginia meals (6%), and from 2027-01-01 Monterey County hotels (12.5%) and lodging in Archuleta (6%), Clear Creek (6%) and San Juan (3%) counties, Colorado.",
+      "More state and product pairs return no single rate until a fact is given: 42 pairs in 13 states, most in Kentucky (12) and Florida (11). taxability[code].rate is then null and the general rate is still returned.",
+      "Vermont: a town's tax is left out when the road data and the map both place the address in another town.",
+      "On 485,793 development cases built from published statements, 384 answers were wrong (0.08%), 431,734 were right and 41,814 asked for more information; the released rules scored 951 wrong and 426,646 right on the same cases. These cases were used while the rules were written, so expect more errors on other sales. On 108,117 cases kept out of that work, 1,065 were wrong (1.0%), 80,887 were right and 17,738 asked for more information.",
+      "Ohio still uses the state's boundary file of 2026-09-17. The one published on 2026-12-22 drops the county transit tax from every ZIP and ZIP+4 row.",
+      "Known gaps: 1,105 of 6,958 separate taxes have no researched rate, and affected lookups can return \"not researched\"; Georgia's 13 car rental taxes and eight North Carolina and Kentucky taxes published only as scans are among them. Ohio's Kelleys Island and Put-in-Bay resort tax isn't included. Mt. Crested Butte's higher tax on short-term rentals of homes (9.9% from 2027-01-01) isn't covered; travel.lodging means hotels. Missouri's January rates aren't published yet."
+    ]
+  },
+  {
+    "tag": "data-2026-12-23",
+    "published": "2026-12-24",
+    "url": "https://github.com/equated-org/opentaxrate/releases/tag/data-2026-12-23",
+    "dump": {
+      "name": "opentaxrate-2026-12-24.dump",
+      "bytes": 1468619655
+    },
+    "changes": [
+      "Product taxability (beta) now has 51,821 dated rules for 139 product codes, up from 39,304 rules for 131 codes. Check the cited rules before collecting tax.",
+      "Eight new product codes: veterinary, surveying and real estate services (service.professional.*), gem cutting and engraving (service.goods.lapidary), heavy equipment rental (rental.heavy_equipment), cooking the customer's own food (food.catering.customer_food), new bicycles (goods.bicycle) and maternity clothing (clothing.maternity).",
+      "Broad codes return no single rate where the kind of product decides the tax. taxability[code].rate is then null, with the possible rates in outcomes where they can be priced; the general rate is still returned. Most affected: service.professional.advertising (19 states), service.professional (14), service.professional.it (7), software.custom (7), construction.real_property and construction.real_property.improvement (up to 6), and rental in Alabama, Iowa, South Carolina, Texas and wherever an equipment rental tax applies. Send the narrower code, such as service.professional.advertising.digital, to settle it.",
+      "About as many answers went the other way: 143 state and product pairs that asked a question now settle, including car washes, building cleaning, physicians and shoe repair.",
+      "Equipment and bicycle taxes added: heavy equipment rental taxes in Colorado, Connecticut, Indiana, Maryland, Michigan, Oregon, South Carolina, Texas and Washington, and in the North Carolina and Virginia localities found, plus Oregon's $15 bicycle tax. Other North Carolina and Virginia localities may charge one too.",
+      "Separate taxes: 1,604 hotel, meals, rental and similar tax rates added across the states, and 37 corrected, such as San Jose's hotel tax (now 12%), ten Georgia hotel-motel taxes and six South Carolina hospitality and accommodations taxes.",
+      "Alabama rentals now ask which rental tax class applies, instead of answering that no tax is due.",
+      "Ashland, Oregon's 5% food and beverage tax now covers takeout, deli and catered food.",
+      "On 293,274 development cases built from published statements, 847 answers were wrong (0.29%), 251,465 were right and 30,773 asked for more information. The rest lacked research, an address or a score. These cases were used while the rules were written, so expect more errors on other sales.",
+      "Known gaps: 1,188 of 6,843 separate taxes have no researched rate, and affected lookups can return \"not researched\". Local lodging taxes in Bethany Beach, Dagsboro and Newport, Delaware are among them. Some rules assume the ordinary case when a sale fact is missing, mainly North Carolina vending and Massachusetts. Kentucky's exemption for sellers of services under $12,000 a year isn't applied.",
+      "General rates are unchanged from data-2026-12-21. The corrected New Orleans French Quarter rate (0.245%) will arrive with the next Louisiana refresh."
+    ]
+  },
+  {
+    "tag": "data-2026-12-21",
+    "published": "2026-12-21",
+    "url": "https://github.com/equated-org/opentaxrate/releases/tag/data-2026-12-21",
+    "dump": {
+      "name": "opentaxrate-2026-12-21.dump",
+      "bytes": 1465299042
+    },
+    "changes": [
+      "Rates refreshed from the states' own editions: Arizona TPT table of 2026-12-01 (six rates changed), Louisiana Remote Sellers Commission rates for 2026-12-01 (eight rates changed from 5.25% to 5%), Kansas 2027 Q1 edition of 2026-12-18 (announced from 2027-01-01), Texas special purpose districts (two changed), and Illinois monthly tables with 6,336 announced rows.",
+      "Alaska and Colorado rates and outlines re-read from their state lookup services on 2026-12-21; announced Alaska changes are loaded through 2029.",
+      "Product taxability rules are unchanged from data-2026-12-19-products. Cited pages were refetched: 380 changed, 32 no longer show a cited quote and 194 blocked or failed; the archived copies still hold every cited quote.",
+      "Benchmarks as the last release: dev 99.70% (2 wrong), history 98.32% (0 wrong), boundary 7 wrong, taxability 6 wrong. No set's wrong count rose."
+    ]
+  },
+  {
+    "tag": "data-2026-12-19-products",
+    "published": "2026-12-20",
+    "url": "https://github.com/equated-org/opentaxrate/releases/tag/data-2026-12-19-products",
+    "dump": {
+      "name": "opentaxrate-2026-12-20.dump",
+      "bytes": 1439400168
+    },
+    "changes": [
+      "Product taxability is in beta, with 39,304 dated rules for 131 product codes. Check the cited rules before collecting tax.",
+      "Eufaula, Alabama’s local rate rose from 4% to 4.5% on December 1, 2026. Added reviewed Utah address points, Vermont road ranges and historical Illinois grocery rates.",
+      "In Indiana, sandwich, bakery and bottled water answers now account for preparation and how utensils are provided. Some sales require the package serving count.",
+      "Confirmed hotel tax rules for Lehigh, Susquehanna and Wayne counties in Pennsylvania and extended Pittsburgh parking coverage back to January 2026. Bedford County hotel rates remain unresolved for January 1 through December 18, 2026.",
+      "Alaska and Colorado general rates carry over from data-2026-12-17-coverage. Rates remain unknown for 775 separate taxes. Affected lookups can return “not researched”.",
+      "On 108,117 held-out city and product cases, 1,183 answers were wrong (1.09% of all cases), 81,674 were correct and 17,196 declined. The remaining 8,064 lacked research, an address or a score. This sample has been evaluated repeatedly.",
+      "In a separate held-out test of sales requiring additional facts, 33 of 188 answers were wrong (17.6%). Chicago MPEA takeout and boat sales can require manual review. Verify Minneapolis wine-license exclusions against the state map.",
+      "API clients should allow taxes[].rule.citations to be absent."
+    ]
+  },
+  {
+    "tag": "data-2026-12-17-coverage",
+    "published": "2026-12-17",
+    "url": "https://github.com/equated-org/opentaxrate/releases/tag/data-2026-12-17-coverage",
+    "dump": {
+      "name": "opentaxrate-2026-12-17.dump",
+      "bytes": 1434272166
+    },
+    "changes": [
+      "Product rules grow from 6,351 to 7,184, and local product levies from 102 to 138. The general rate tables, street and ZIP ranges, and outlines are unchanged.",
+      "Idaho, Montana, Alaska, Missouri, Virginia, Mississippi and the Colorado taxes the state administers gain statewide rules for everyday products: medicine, insulin, diapers, menstrual products, digital downloads, supplements, bottled water and computers.",
+      "Missing rules for single products, mostly bottled water, supplements and digital goods, are added in New York, Georgia, North Carolina, Washington, Tennessee, Oklahoma, Utah, Kansas, Arkansas and Connecticut.",
+      "Local lodging, meals and alcohol taxes are added for 13 Vermont towns, 10 Minnesota areas, and Mississippi cities and counties including Jackson, Hattiesburg, Southaven, Oxford and Tupelo.",
+      "Bottled water is added for the 557 Missouri jurisdictions that have their own food rate."
+    ]
+  },
+  {
+    "tag": "data-2026-12-17-products",
+    "published": "2026-12-17",
+    "url": "https://github.com/equated-org/opentaxrate/releases/tag/data-2026-12-17-products",
+    "dump": {
+      "name": "opentaxrate-2026-12-17.dump",
+      "bytes": 1434201133
+    },
+    "changes": [
+      "Product rules grow from 4,841 to 6,351. The general rate tables, street and ZIP ranges, and outlines are unchanged from data-2026-12-17-geography.",
+      "Twenty-one more states have statewide rules for everyday products: prescription and over-the-counter medicine, insulin, diapers, menstrual products, digital downloads, supplements, bottled water and computers. They include California, New York, Texas, Florida, Pennsylvania, Massachusetts and Illinois.",
+      "Local taxes on products rise from 36 to 102 area-bound levies: Minnesota lodging and food-and-beverage taxes, Indiana food-and-beverage taxes, Virginia and North Carolina meals taxes, New York City parking, Wisconsin premier resort areas, Vermont local options and Mississippi restaurant taxes.",
+      "Local grocery rates are added for South Carolina counties, 557 Missouri jurisdictions and DeKalb County, Georgia. City and borough tax bases are added for Juneau, the Kenai Peninsula, six Colorado home-rule cities, and Montana and Idaho resort areas.",
+      "Some outcomes now turn on the seller or the buyer, such as a hotel's room count or a Manhattan resident's parking exemption. Existing installations need the matching application before loading the dump."
+    ]
+  },
+  {
+    "tag": "data-2026-12-17-geography",
+    "published": "2026-12-17",
+    "url": "https://github.com/equated-org/opentaxrate/releases/tag/data-2026-12-17-geography",
+    "dump": {
+      "name": "opentaxrate-2026-12-17.dump",
+      "bytes": 1434075064
+    },
+    "changes": [
+      "The general rate tables, street and ZIP ranges, and all 34,261 rate outlines are unchanged from data-2026-12-17-outcomes. The new shared geography table also holds 70,708 reference outlines.",
+      "The release adds 46 product rules for 26 local taxes. The on-site meal examples include Ashland, Carmel and Chicago. A seller location can establish geographic coverage. Additional eligibility questions can still leave the rate unresolved, including Chicago’s MPEA district.",
+      "Existing installations need the matching application and migrations through 0024 before loading the dump. The SQL upgrade is documented in docs/data.md. Previous releases remain available for rollback."
+    ]
+  },
+  {
+    "tag": "data-2026-12-17-outcomes",
+    "published": "2026-12-17",
+    "url": "https://github.com/equated-org/opentaxrate/releases/tag/data-2026-12-17-outcomes",
+    "dump": {
+      "name": "opentaxrate-2026-12-17.dump",
+      "bytes": 741676903
+    },
+    "changes": [
+      "The API now shows a question and potential rates when a sale depends on details such as business use or delivery method. Each priced outcome includes a label and an ID for display.",
+      "For a single product code, send known facts as a JSON object in the facts query parameter. An outcome can provide one set of facts or several alternatives under anyOf. The item rate stays null until the applicable taxes are settled.",
+      "This release adds structured decisions to 706 conditional rules. The general rates, address ranges and boundaries are unchanged from data-2026-12-17."
+    ]
+  },
+  {
+    "tag": "data-2026-12-17",
+    "published": "2026-12-17",
+    "url": "https://github.com/equated-org/opentaxrate/releases/tag/data-2026-12-17",
+    "dump": {
+      "name": "opentaxrate-2026-12-17.dump",
+      "bytes": 741437857
+    },
+    "changes": [
+      "OpenTaxRate now includes 4,732 taxability rules. New coverage includes food, medicines, personal care and digital purchases, with local food rules for Juneau, Fort Collins and Aurora.",
+      "Reviewed 19 states and updated rate or boundary files in 18. The release includes published 2027 changes for Washington, Kansas, Georgia, Oklahoma and Florida. Future rates apply only from their effective dates.",
+      "Revised Montana resort tax coverage using the state directory and local ordinances. The data now reflects 4% resort rates in Big Sky, Red Lodge and West Yellowstone for qualifying sales, and seasonal limits in Gardiner.",
+      "Medical equipment and software exemptions now account for who buys the item, how it is used and whether a prescription is required. Software support can depend on whether the contract includes updates.",
+      "Colorado meal rules and Montana exemptions now apply only to the taxes their sources cover. When local treatment is unresolved, the lookup can show the source without giving a combined rate.",
+      "Browse eight categories in “What’s sold” or search by name or code. Existing codes still work. Review the updated definitions for groceries, candy, soft drinks and confirmed non-sales before reusing a saved classification.",
+      "Updated dated rates for DC and several local jurisdictions, added an offline taxability check and fixed how scheduled updates find Node and pnpm."
+    ]
+  },
+  {
     "tag": "data-2026-11-17",
     "published": "2026-11-17",
     "url": "https://github.com/equated-org/opentaxrate/releases/tag/data-2026-11-17",

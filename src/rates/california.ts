@@ -8,7 +8,7 @@ import { sql } from "drizzle-orm";
 import { db } from "../db/client.js";
 import type { LocatedPoint } from "../geocoding/types.js";
 import { RateError } from "../errors.js";
-import { HELD_PREFIX } from "./shapes.js";
+import { HELD_PREFIX } from "../range-polygon-sources.js";
 import { indexedTaxAreas } from "./range-polygons.js";
 import type { Trace } from "./types.js";
 
@@ -138,8 +138,8 @@ export function californiaLocationIds(tac: string): Record<string, string> {
  *  date: without one the address needn't be placed to look for one. */
 export async function californiaIndexedOn(date: string) {
   const [row] = await db.execute<{ indexed: boolean }>(sql`
-    select exists (select 1 from sales_tax_shapes where state = 'CA'
-      and (area_id is not null or fips like ${`${HELD_PREFIX}%`}) and ${date} between starts_on and ends_on) as indexed`);
+    select exists (select 1 from geo_areas where purpose = 'rate' and state = 'CA'
+      and (area_id is not null or region like ${`${HELD_PREFIX}%`}) and ${date} between starts_on and ends_on) as indexed`);
   return Boolean(row?.indexed);
 }
 
@@ -163,13 +163,13 @@ export async function californiaIndexedRate(point: LocatedPoint, date: string, t
   if (found.status === "near_edge") return { status: "near_edge", held: found.held };
   if (found.status === "unresolved" || !found.areas.length) return { status: "unresolved" };
   const rows = await db.execute<{ code: string; rate: string }>(sql`
-    select r.code, r.rate from sales_tax_areas a
-    join sales_tax_jurisdiction_rates r on r.state = 'CA' and r.type = 'tac' and a.districts = 'tac:' || r.code
+    select r.code, r.rate from tax_sets a
+    join tax_rates r on r.class = 'general' and r.state = 'CA' and r.type = 'tac' and a.districts = 'tac:' || r.code
       and ${date} between r.starts_on and r.ends_on
     where a.state = 'CA' and a.id in (${sql.join(found.areas.map((id) => sql`${id}`), sql`, `)})`);
   const rated = new Set(rows.map((r) => `${r.code}|${Number(r.rate)}`));
   if (rated.size !== 1 || rows.length < found.areas.length) {
-    // No single dated rate: the outline that held the point levies nothing shown.
+    // No single dated rate: the outline that held the point charges nothing shown.
     for (const o of trace?.outlines ?? []) if (o.fips.startsWith("area:")) o.levies = false;
     return { status: "unresolved" };
   }

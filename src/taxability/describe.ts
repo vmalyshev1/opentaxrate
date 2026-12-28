@@ -34,11 +34,12 @@
  * with its outcomes. A case that turns on a money amount or a count of
  * units sold isn't settled by a number in the text (describeReadsAmounts,
  * describeReadsCounts), though its alternatives that don't count may be
- * (countFree). Which local taxes the address's place levies is never the
+ * (countFree). Which local taxes the address's place charges is never the
  * caller's to send (unresearched). Any picker failure answers as if no text
  * was sent, marked unavailable.
  */
 import type { AddressRate } from "../rates/index.js";
+import { isPublicCode } from "./codes.js";
 import { PARAMS } from "../params.js";
 import { isTaxCode, parentOf, TAX_CODES, type TaxCode } from "./codes.js";
 import { caseRate, caseWordsOf, openCasesOf, reopenCases, settleCases, taxabilityOf, type Taxability } from "./index.js";
@@ -81,7 +82,7 @@ export type Described = Taxability & {
   needs?: Need[];
   /** On a conditional answer: the facts it turns on that the address
    *  already settles but the rules haven't researched for this place
-   *  (locality: which local taxes the place the parts name levies). Nothing
+   *  (locality: which local taxes the place the parts name charges). Nothing
    *  for the caller to send. */
   unresearched?: Array<Extract<Need, "locality">>;
 };
@@ -112,7 +113,7 @@ export const SILENCE_INSTRUCTIONS =
 /** Every code but nontaxable, which is the caller's assertion and never
  *  read from text. */
 const CODE_OPTIONS: Record<string, string> = {
-  ...Object.fromEntries((Object.keys(TAX_CODES) as TaxCode[]).filter((c) => c !== "nontaxable").map((c) => [c, TAX_CODES[c]])),
+  ...Object.fromEntries((Object.keys(TAX_CODES) as TaxCode[]).filter((c) => c !== "nontaxable" && (isPublicCode(c) || c.startsWith("sst."))).map((c) => [c, TAX_CODES[c]])),
   [NONE]: "None of these codes describes what was sold.",
   [UNCLEAR]: "The description doesn't say what was sold.",
 };
@@ -127,11 +128,14 @@ export const codeQuestion = (): Question => ({ instructions: CODE_INSTRUCTIONS, 
  *  is defined by the kind of thing it is, which the pick itself reads. */
 export const DEFINING: Partial<Record<TaxCode, string>> = {
   "food.grocery":
-    "It is food or a food ingredient sold as it came, for eating at home: not a meal or dish, and not an assortment arranged on a tray, ring or platter to serve as it is (thawed or not); and by its nature not candy, a sweetened drink, alcohol, a dietary supplement or tobacco: produce, meat, fish, dairy, eggs, bread, cereal, frozen vegetables, packaged staples.",
-  "food.candy": "It is candy or confectionery: sweets, chocolates, gum or a candy bar; not a baked good, a wafer or cookie, or anything else made with flour.",
+    "It is food or a food ingredient sold as it came, for eating at home: not a meal or dish, and not an assortment arranged on a tray, ring or platter to serve as it is (thawed or not); and by its nature not candy, a sweetened drink, alcohol, a dietary supplement or tobacco, packaged snacks, frozen desserts, retail tea, juice drinks or bottled water: produce, meat, fish, dairy, eggs, bread, cereal, frozen vegetables, packaged staples.",
+  "food.candy": "It is candy or confectionery: sweets, chocolates, gum or a candy bar; not refrigerated confectionery, sweetened dried fruit, a baked good, a wafer or cookie, or anything else made with flour.",
   "food.soft_drink":
-    "It is a non-alcoholic drink that contains natural or artificial sweeteners, as soda, other sweetened carbonated drinks, energy drinks and drinks the description calls sweetened do by definition; not milk, not more than half fruit or vegetable juice, not plain water.",
+    "It is a non-alcoholic drink that contains natural or artificial sweeteners, as soda, other sweetened carbonated drinks, energy drinks and drinks the description calls sweetened do by definition; not unheated retail tea, not milk, not more than half fruit or vegetable juice, not plain water.",
   "food.uncooked": "The seller assembled, combined or seasoned the food for the buyer to cook before eating: a take-and-bake pizza, a meal kit, kebabs, stuffed or marinated raw meat.",
+  "clothing.work_safety.apparel": "The sale is work clothing or footwear, such as a work uniform, safety shoes or a high-visibility vest.",
+  "clothing.work_safety.protective": "The sale is a protective device worn at work, such as a hard hat, safety glasses, welding mask or respirator.",
+  "food.uncooked.raw_animal": "The food contains raw egg, fish, meat or poultry that the buyer must cook: the description names the raw animal ingredient (raw or uncooked meat, raw kebabs or patties), not only a dish that could contain one, such as a take-and-bake pizza.",
   "food.prepared":
     "The food is sold ready to eat, and the seller heated or cooked it, mixed or combined it, made it to order, serves it, or provides eating utensils with it: a sandwich or meal made by the seller, a restaurant meal, a hot dish.",
   "food.prepared.hot": "The food is sold heated, above room temperature: the description says it is hot, heated or warm, or names food that is by definition sold hot.",
@@ -144,6 +148,8 @@ export const DEFINING: Partial<Record<TaxCode, string>> = {
   "food.catering": "The seller caters the food for the customer's event or group: it prepares the food and serves it or sets it out for the guests (a catered buffet, a plated dinner), billed as catering.",
   "alcohol.off_premises": "The drink is sold in its closed container to take away or have delivered, not served for drinking at the seller's place.",
   "alcohol.on_premises": "The drink is served for drinking at the seller's bar, restaurant, taproom or club.",
+  "service.professional.advertising.placement.outdoor": "The charge is for outdoor advertising space itself (a billboard, poster panel or other outdoor display), not an agency's fee or commission for buying it.",
+  "service.professional.physician": "The service is professional medical care by a licensed physician (a medical doctor or doctor of osteopathy), not goods sold with it.",
   "delivery.taxable_goods.mail": "The charge is postage for sending the goods by the postal service, at the postage's cost.",
   "delivery.taxable_goods.carrier": "The goods are shipped by a common or contract carrier (not the seller's own vehicle), and the buyer owns them once shipped (F.O.B. origin).",
 };
@@ -469,7 +475,7 @@ export function caseQuestions(t: Taxability): Asked[] {
 function exceptionsOf(g: Taxability["taxes"][number]): Condition[] {
   if (!g.rule || !["taxable", "special_rate", "exempt", "zero_rated"].includes(g.treatment)) return [];
   const rule = g.rule;
-  return rule.conditions.filter((k) => k.treatment !== rule.treatment || k.rate !== rule.rate || k.rateClass !== rule.rateClass || k.base !== rule.base);
+  return rule.conditions.filter((k) => k.treatment !== rule.treatment || k.rate !== rule.rate || k.rateClass !== rule.rateClass || k.base !== rule.base || k.bands !== undefined);
 }
 
 const keepText = (code: TaxCode) => `${TAX_CODES[code].replace(/\.$/, "")}; and none of the other options' facts applies`;
@@ -821,7 +827,7 @@ function likelihoods(asked: Asked[], picks: Record<string, Picked | undefined>):
 /** The answer's needs: the facts its open taxes' cases turn on that the
  *  text may not settle, from the cases the text leaves likely (a case the
  *  picker put under describeNeedsFloor, a loaf's "six or more single
- *  servings", names nothing). Which local taxes a place levies is the
+ *  servings", names nothing). Which local taxes a place charges is the
  *  address's, never the caller's: where the tax names its place's parts it
  *  is unresearched, not needed. */
 function needsFor(t: Taxability, likely?: WeakMap<Condition, number>): { needs: Need[]; unresearched: boolean } {

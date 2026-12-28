@@ -11,8 +11,11 @@
  * place, where small districts sit, on top of the ids already loaded. The
  * service answers about one point a second, so four batches run at once.
  *
- * Rates are read as of each half-year since 2024 and today, so coverage
- * starts 2024-01-01. Outlines are read on the same days, and the day one
+ * Rates are read as of each half-year since 2024, today, and the next
+ * January 1 or July 1, when most changes start: the service publishes them
+ * weeks ahead, and ends the old rate the day before, so without them a city
+ * would lose its rate on that day. Coverage starts 2024-01-01. Outlines are
+ * read on the same days, and the day one
  * changed between two of them is found by halving the span, so each
  * outline is loaded with the days it was in force.
  *
@@ -21,12 +24,15 @@
 import { latestTigerFiles } from "../downloads.js";
 import { contains, readTigerZip } from "../tiger.js";
 import { STATE_FIPS } from "../../coverage.js";
-import { eq } from "drizzle-orm";
+import { and, eq } from "drizzle-orm";
 import { db } from "../../db/client.js";
-import { salesTaxJurisdictionRates } from "../../db/schema.js";
+import { taxRates } from "../../db/schema.js";
 import { ringsOf, bboxOf, shiftDay } from "./sources.js";
 import { archiveResponse } from "../archive.js";
 import { createHash } from "node:crypto";
+import placeOwnership from "../ttr-place-ownership.json" with { type: "json" };
+import datedCorrections from "../ttr-rate-overrides.json" with { type: "json" };
+import { applyDatedRateCorrections } from "../rate-overrides.js";
 import type { GeoRateRow, GeoState, GeoStateData, JurisdictionRow } from "./index.js";
 
 const FIRST = "2024-01-01";
@@ -52,6 +58,25 @@ interface Service {
 }
 const KINDS: Record<string, "county" | "place" | "district"> = { "3": "county", "4": "place", "5": "district" };
 const TYPES: Record<string, string> = { "2": "45", "3": "00", "4": "01", "5": "d" };
+
+/** Counties and municipalities belong to one state; districts can cross a
+ *  state line. Only observations that always name another state establish
+ *  that a local jurisdiction is foreign. An omitted state is inconclusive. */
+export function recordPlaceStates(foreign: Map<number, boolean>, ids: number[], states: string[], ownState: string) {
+  const foreignObservation = states.length > 0 && !states.includes(ownState);
+  for (const id of ids) foreign.set(id, (foreign.get(id) ?? true) && foreignObservation);
+}
+
+/** A service place can be observed alongside a neighbouring state's name
+ *  even when the legal jurisdiction is exclusively elsewhere. Only use an
+ *  independently researched owner when all three publisher identifiers still
+ *  match. Cross-border jurisdictions can have several owners. */
+type PlaceOwnership = Pick<(typeof placeOwnership)[number], "placeId" | "placeTypeId" | "name" | "states">;
+export function sourceOwnerIsForeign(state: string, placeId: string, placeTypeId: string, name: string | undefined,
+    owners: readonly PlaceOwnership[] = placeOwnership): boolean {
+  return owners.some(owner => owner.placeId === placeId && owner.placeTypeId === placeTypeId
+    && owner.name === name && !owner.states.includes(state));
+}
 
 /** Colorado: 2.9% state, county, city (state-collected or home rule, which
  *  taxes its own base) and districts such as RTD and the cultural
@@ -85,14 +110,35 @@ function ttrState(service: Service): GeoState {
   };
 }
 
+/** Only Alaska has a documented zero rate when the service omits its state row. */
+export function ensureStateRate(state: string, rates: GeoRateRow[], today: string) {
+  const statewide = rates.filter((r) => r.type === "45");
+  if (!statewide.length && state === "AK") {
+    rates.push({ type: "45", code: state, rate: 0, startsOn: FIRST, endsOn: "9999-12-31" });
+    return;
+  }
+  if (!statewide.some((r) => r.startsOn <= today && today <= r.endsOn) ||
+      statewide.some((r) => !Number.isFinite(r.rate) || (state === "CO" && r.rate <= 0)))
+    throw new Error(`${state} rate service returned no valid statewide rate for ${today}`);
+}
+
+/** The first January 1 or July 1 after a day. */
+export function nextHalfYear(day: string): string {
+  const year = Number(day.slice(0, 4));
+  return day < `${year}-07-01` ? `${year}-07-01` : `${year + 1}-01-01`;
+}
+
 async function fetchState(service: Service, dir?: string): Promise<GeoStateData> {
     const post = (path: string, body: unknown) => request(service.host, path, body);
     const today = new Date().toISOString().slice(0, 10);
     const stored = await db
-      .selectDistinct({ code: salesTaxJurisdictionRates.code })
-      .from(salesTaxJurisdictionRates)
-      .where(eq(salesTaxJurisdictionRates.state, service.state));
-    const discovered = await discoverIds(service, today, dir);
+      .selectDistinct({ code: taxRates.code })
+      .from(taxRates)
+      .where(and(eq(taxRates.state, service.state), eq(taxRates.class, "general")));
+    const ahead = nextHalfYear(today);
+    // Found as of the coming half-year, so a district that starts then is too;
+    // one that ends before it is already among the stored ids.
+    const discovered = await discoverIds(service, ahead, dir);
     const placeIds = [
       ...new Set([
         ...service.knownIds,
@@ -100,7 +146,7 @@ async function fetchState(service: Service, dir?: string): Promise<GeoStateData>
         ...discovered.ids,
       ]),
     ];
-    const dates = [today];
+    const dates = [today, ahead];
     for (let d = new Date(`${FIRST}T00:00:00Z`); d.toISOString().slice(0, 10) < today; d.setUTCMonth(d.getUTCMonth() + 6))
       dates.push(d.toISOString().slice(0, 10));
 
@@ -138,7 +184,7 @@ async function fetchState(service: Service, dir?: string): Promise<GeoStateData>
       const gaps = new Set<string>();
       for (const r of found.values()) {
         const next = shiftDay(r.endsOn, 1);
-        if (next > today || next < FIRST || asked.has(next)) continue;
+        if (next > ahead || next < FIRST || asked.has(next)) continue;
         const id = r.code;
         if (![...found.values()].some((o) => o.code === id && o.startsOn === next)) gaps.add(next);
       }
@@ -153,6 +199,7 @@ async function fetchState(service: Service, dir?: string): Promise<GeoStateData>
       r.type === "45" ? { ...r, startsOn: r.startsOn < FIRST ? FIRST : r.startsOn } : r,
     );
 
+    ensureStateRate(service.state, rates, today);
     const shapes: GeoStateData["shapes"] = [];
     const ids = [...kindOf].filter(([, t]) => KINDS[t]).map(([id]) => Number(id));
     // Each outline as the service draws it on a day, kept by a hash of its
@@ -226,21 +273,28 @@ async function fetchState(service: Service, dir?: string): Promise<GeoStateData>
     // and around Bayfield from July 2026). Each county and city it was found
     // with marks it as maybe there, so an address in them is refused with
     // both rates rather than given the lower one.
-    const drawn = new Set(shapes.map((s) => s.fips));
+    const outside = new Set([...discovered.foreign].filter(([id, onlyForeign]) =>
+      onlyForeign && ["3", "4"].includes(kindOf.get(String(id)) ?? ""),
+    ).map(([id]) => `${CODE_PREFIX}${id}`));
+    for (const [id, kind] of kindOf)
+      if (sourceOwnerIsForeign(service.state, id, kind, nameOf.get(id))) outside.add(`${CODE_PREFIX}${id}`);
+    const localShapes = shapes.filter((shape) => !outside.has(shape.fips));
+    const researched = datedCorrections.filter(c => c.state === service.state
+      && kindOf.get(c.placeId) === c.placeTypeId && nameOf.get(c.placeId) === c.name);
+    const localRates = applyDatedRateCorrections(rates.filter(rate => !outside.has(rate.code)), researched);
+    const drawn = new Set(localShapes.map((s) => s.fips));
     for (const [id, kind] of kindOf) {
       if (kind !== "5" || drawn.has(`${CODE_PREFIX}${id}`)) continue;
       for (const near of discovered.near.get(Number(id)) ?? []) {
         if (!drawn.has(`${CODE_PREFIX}${near}`) || !["3", "4"].includes(kindOf.get(String(near)) ?? "")) continue;
-        for (const r of [...rates])
+        for (const r of [...localRates])
           if (r.code === `${CODE_PREFIX}${id}` && r.rate > 0)
-            rates.push({ ...r, type: "maybe", code: `${CODE_PREFIX}${near}` });
+            localRates.push({ ...r, type: "maybe", code: `${CODE_PREFIX}${near}` });
       }
     }
-    if (!rates.some((r) => r.type === "45"))
-      rates.push({ type: "45", code: service.state, rate: 0, startsOn: FIRST, endsOn: "9999-12-31" });
     // A "maybe" row is a refusal, not the place it's keyed by.
     const jurisdictions = new Map<string, JurisdictionRow>();
-    for (const r of rates) {
+    for (const r of localRates) {
       if (r.type === "maybe") continue;
       const id = r.code.replace(CODE_PREFIX, "");
       if (!kindOf.has(id)) continue;
@@ -252,9 +306,9 @@ async function fetchState(service: Service, dir?: string): Promise<GeoStateData>
       });
     }
     return {
-      rates,
+      rates: localRates,
       jurisdictions: [...jurisdictions.values()],
-      shapes,
+      shapes: localShapes,
       files: {
         rates: `${service.state} rate service ${new URL(service.host).host} ${FIRST} to ${today}`,
         boundaries: `${service.state} rate service outlines ${today}`,
@@ -290,6 +344,7 @@ async function discoverIds(service: Service, snapshot: string, dir?: string) {
   // A point outside every state fails its whole batch, so a failing batch
   // is split until the point is found and dropped.
   const ids = new Set<number>();
+  const foreign = new Map<number, boolean>();
   // The places each one was found with, for a district with no outline.
   const near = new Map<number, Set<number>>();
   const ask = async (batch: Array<[number, number]>): Promise<void> => {
@@ -322,6 +377,7 @@ async function discoverIds(service: Service, snapshot: string, dir?: string) {
       // finds the neighbour's districts too (New Mexico's remainder of San
       // Juan County along Colorado's southern line).
       const states = (place.results ?? []).filter((r) => r.type === "State").map((r) => r.name);
+      recordPlaceStates(foreign, found, states, service.name);
       const at = place.pinpoint;
       const inland =
         !at ||
@@ -342,7 +398,7 @@ async function discoverIds(service: Service, snapshot: string, dir?: string) {
     for (let batch = batches.shift(); batch; batch = batches.shift()) await ask(batch);
   });
   await Promise.all(workers);
-  return { ids, near };
+  return { ids, near, foreign };
 }
 
 /** One call to the service, tried three times when its gateway times out
