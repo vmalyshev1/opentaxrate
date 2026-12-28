@@ -4,11 +4,11 @@
  */
 import { and, eq, gte, inArray, isNull, lte, or } from "drizzle-orm";
 import { db } from "../../db/client.js";
-import { salesTaxAreas, salesTaxShapes, salesTaxStreetRanges } from "../../db/schema.js";
+import { taxSets, geoAreas, rateArea, addressRanges } from "../../db/schema.js";
 import { letteredHouse, parseStreet, streetVariantsOf, type StreetParts } from "../../address.js";
 import { citiesInZip, normalizeCity, zipAreas } from "../places.js";
 
-export type StreetRow = typeof salesTaxStreetRanges.$inferSelect;
+export type StreetRow = typeof addressRanges.$inferSelect;
 
 
 /** The areas of the ranges that best fit the address, or none. The street's
@@ -25,29 +25,29 @@ export async function exactAreas(
     const key = variant.streetKey;
     const rows = await db
       .select()
-      .from(salesTaxStreetRanges)
+      .from(addressRanges)
       .where(
         and(
-          eq(salesTaxStreetRanges.state, state),
-          eq(salesTaxStreetRanges.streetKey, key),
-          lte(salesTaxStreetRanges.startsOn, date),
-          gte(salesTaxStreetRanges.endsOn, date),
+          eq(addressRanges.state, state),
+          eq(addressRanges.streetKey, key),
+          lte(addressRanges.startsOn, date),
+          gte(addressRanges.endsOn, date),
           variant.house === null
             ? or(
-                eq(salesTaxStreetRanges.houseText, variant.houseText),
+                eq(addressRanges.houseText, variant.houseText),
                 ...lettered(variant.houseText),
               )
             : or(
                 and(
-                  isNull(salesTaxStreetRanges.houseText),
-                  lte(salesTaxStreetRanges.houseLow, variant.house),
-                  gte(salesTaxStreetRanges.houseHigh, variant.house),
-                  inArray(salesTaxStreetRanges.parity, [
+                  isNull(addressRanges.houseText),
+                  lte(addressRanges.houseLow, variant.house),
+                  gte(addressRanges.houseHigh, variant.house),
+                  inArray(addressRanges.parity, [
                     "B",
                     variant.house % 2 ? "O" : "E",
                   ]),
                 ),
-                eq(salesTaxStreetRanges.houseText, variant.houseText),
+                eq(addressRanges.houseText, variant.houseText),
               ),
         ),
       );
@@ -78,10 +78,10 @@ function lettered(houseText: string) {
   if (!house) return [];
   return [
     and(
-      eq(salesTaxStreetRanges.houseText, house.line),
-      lte(salesTaxStreetRanges.houseLow, house.number),
-      gte(salesTaxStreetRanges.houseHigh, house.number),
-      inArray(salesTaxStreetRanges.parity, ["B", house.number % 2 ? "O" : "E"]),
+      eq(addressRanges.houseText, house.line),
+      lte(addressRanges.houseLow, house.number),
+      gte(addressRanges.houseHigh, house.number),
+      inArray(addressRanges.parity, ["B", house.number % 2 ? "O" : "E"]),
     ),
   ];
 }
@@ -92,13 +92,13 @@ async function countyRoadKeys(state: string, road: string, zip5: string, date: s
   const areaIds = await zipAreas(state, zip5, date);
   if (!areaIds.length) return [];
   const counties = await db
-    .selectDistinct({ name: salesTaxShapes.name })
-    .from(salesTaxShapes)
+    .selectDistinct({ name: geoAreas.name })
+    .from(geoAreas)
     .innerJoin(
-      salesTaxAreas,
-      and(eq(salesTaxAreas.state, salesTaxShapes.state), eq(salesTaxAreas.county, salesTaxShapes.fips)),
+      taxSets,
+      and(eq(taxSets.state, geoAreas.state), eq(taxSets.county, geoAreas.region)),
     )
-    .where(and(eq(salesTaxShapes.state, state), eq(salesTaxShapes.kind, "county"), inArray(salesTaxAreas.id, areaIds)));
+    .where(and(rateArea, eq(geoAreas.state, state), eq(geoAreas.kind, "county"), inArray(taxSets.id, areaIds)));
   return counties
     .map((c) => parseStreet(`1 ${c.name} ${road}`)?.streetKey)
     .filter((k): k is string => Boolean(k) && !/^CR\d/.test(k!));
@@ -114,15 +114,15 @@ export async function suffixesOf(
   date: string,
 ): Promise<string[]> {
   const rows = await db
-    .selectDistinct({ suffix: salesTaxStreetRanges.suffix, city: salesTaxStreetRanges.city })
-    .from(salesTaxStreetRanges)
+    .selectDistinct({ suffix: addressRanges.suffix, city: addressRanges.city })
+    .from(addressRanges)
     .where(
       and(
-        eq(salesTaxStreetRanges.state, state),
-        eq(salesTaxStreetRanges.streetKey, key),
-        zip5 ? eq(salesTaxStreetRanges.zip5, zip5) : undefined,
-        lte(salesTaxStreetRanges.startsOn, date),
-        gte(salesTaxStreetRanges.endsOn, date),
+        eq(addressRanges.state, state),
+        eq(addressRanges.streetKey, key),
+        zip5 ? eq(addressRanges.zip5, zip5) : undefined,
+        lte(addressRanges.startsOn, date),
+        gte(addressRanges.endsOn, date),
       ),
     );
   return [

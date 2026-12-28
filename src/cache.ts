@@ -8,6 +8,7 @@
  * Rates are dated, and the key includes the date, so an answer can only go
  * stale by the loaded data changing; the hours bound how long that lasts.
  */
+import { PARAMS } from "./params.js";
 import type { RateQuery } from "./lookup.js";
 
 const MAX_ANSWERS = 5_000;
@@ -46,16 +47,20 @@ const norm = (s: string | undefined) => (s ?? "").toUpperCase().replace(/[.,]/g,
 
 /** One key for every way of typing the same lookup: case, spacing, commas
  *  and dots don't matter; the date must be resolved (never "today"). */
-export function answerKey(q: RateQuery & { date: string }, include: string[]): string {
+export function answerKey(q: RateQuery & { date: string; detail?: "summary" | "rules" | "full" }, include: string[]): string {
   return [
     norm(q.state),
     norm(q.street),
     norm(q.city),
     (q.zip ?? "").replace("-", ""),
     q.date,
+    ...(PARAMS.uniformStreetGap ? [`uniformStreetGap:${PARAMS.uniformStreetGap}`] : []),
     [...include].sort().join("+"),
+    ...(q.detail && q.detail !== "full" ? [`detail:${q.detail}`] : []),
+    ...(q.site ? [`site:${q.site}`] : []),
     // Only with codes, so keys without any are unchanged.
     ...(q.codes?.length ? [[...q.codes].sort().join(",")] : []),
+    ...(q.facts ? [`facts:${JSON.stringify(q.facts, Object.keys(q.facts).sort())}`] : []),
     // Only with a description, as it was sent: the entry is keyed by it.
     ...(q.describe ? [`describe:${q.describe}`] : []),
   ].join("|");

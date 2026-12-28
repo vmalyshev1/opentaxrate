@@ -10,15 +10,16 @@
 # OTR_PARAMS (src/params.ts). Environment:
 #   SPLITS     splits to run (default: the dev splits)
 #   PER_STATE  addresses asked per state and split (default 99)
-#   TUNE_DIR   working folder (default: artifacts/tuning, git-ignored)
+#   TUNE_DIR   working folder (default: artifacts/bench/runs, git-ignored)
 #   KEYS_ENV   an extra env file with geocoder keys, read after .env
 #   DROP       variables to unset, e.g. DROP=MAPBOX_ACCESS_TOKEN
+#   TRIAL_STATE_LOOKUPS  states whose own lookup is on (unset: MO, as production; empty: none)
 #   EXTRA      variables to set, e.g. EXTRA=CENSUS_DISABLED=true
 #   DATABASE_URL  (default: the local Docker database on port 5433)
 set -u
 ROOT=$(cd "$(dirname "$0")/../.." && pwd)
 NAME=$1; PARAMS_JSON=${2:-}
-TUNE_DIR=${TUNE_DIR:-$ROOT/artifacts/tuning}
+TUNE_DIR=${TUNE_DIR:-$ROOT/artifacts/bench/runs}
 POOL=$ROOT/artifacts/bench/pool
 SPLITS=${SPLITS:-batch1 batch-dev batch2 batch3 batch4 batch5 round2}
 DB=${DATABASE_URL:-postgres://opentaxrate:opentaxrate@localhost:5433/opentaxrate}
@@ -36,7 +37,7 @@ for split in $SPLITS; do
     [ -n "${EXTRA:-}" ] && export ${EXTRA}
     # A replayed answer mustn't count against today's cap; a live call over
     # the provider's own quota just fails, and a failure isn't kept.
-    export STATE_LOOKUPS=MO OTR_PARAMS="$PARAMS_JSON" DATABASE_URL="$DB" GEOCODIO_DAILY_CAP=1000000 NOMINATIM_DISABLED=true
+    export STATE_LOOKUPS=${TRIAL_STATE_LOOKUPS-MO} OTR_PARAMS="$PARAMS_JSON" DATABASE_URL="$DB" GEOCODIO_DAILY_CAP=1000000 NOMINATIM_DISABLED=true
     # One replay file per split: they're rewritten as new answers arrive.
     export BENCH_GEOCODE_REPLAY=$TUNE_DIR/replay-$split.json BENCH_LOOKUP_REPLAY=$TUNE_DIR/lookups-$split.json
     export BENCH_CASES=$POOL/sets/$split BENCH_ANSWERS=$dir
